@@ -35,7 +35,7 @@ if(MASKFISH_LTO)  # before the targets: the variable sets their property as they
     endif()
 endif()
 
-set(MASKFISH_CORE_SOURCES src/tables.cpp src/bitboard.cpp src/position.cpp src/eval.cpp src/nnue.cpp src/hnn/hnnue.cpp
+set(MASKFISH_CORE_SOURCES src/tables.cpp src/bitboard.cpp src/position.cpp src/eval.cpp src/nnue.cpp src/hnn/hnnue.cpp src/hnn/threats.cpp
     src/search.cpp)
 set(MASKFISH_MAIN_SOURCES src/main.cpp src/uci.cpp src/selfplay.cpp)
 
