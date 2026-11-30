@@ -10,7 +10,9 @@
 #   code on those bitboards in src/position.cpp and src/search.cpp) are
 #   derived; it contains code derived from Pikafish and Stockfish;
 # - Pikafish and Stockfish, through AB-JChess (among them the signed LEB128
-#   container of the network files, src/hnn/jqnz.h).
+#   container of the network files, src/hnn/jqnz.h, and the threat input
+#   features of the network, attacker and victim pairs added into the
+#   accumulator, src/hnn/threats.h, src/hnn/threats.cpp).
 #
 #   Copyright (C) 2026 The Maskfish authors
 #   Copyright (C) 2026 Devin O'Keefe (jqe)
@@ -21,9 +23,6 @@
 # Maskfish is released under the GNU General Public License, version 3 or later
 # (see Copying.txt), as are AB-JChess, Pikafish and Stockfish. jqe is released
 # under the MIT License, whose notice is reproduced at the end of this file.
-#
-# Maskfish's default network is the network of AB-JChess's release 20261031
-# (abjchess-20261030.nnue) and the nets trained from it.
 #
 # Maskfish also follows other projects, without containing their code:
 #
