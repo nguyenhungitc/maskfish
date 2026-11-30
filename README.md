@@ -74,9 +74,12 @@ The engine loads its network in this order:
 3. Without either, `info string ERROR: no network: <reason>`, and the engine
    plays with a much weaker hand-written evaluation.
 
-The first `isready` says which network was loaded (`EvalFile loaded <path>
-(...)` or `embedded network maskfish.nnue loaded (...)`, with the md5 of the
-decoded network), and so does every `setoption name EvalFile`. `compiler` says
+The network of the default `EvalFile` is loaded at the first command that
+needs a network (`isready`, `go`, `eval`, `bench`, ...), not at startup, so a
+GUI or a match tool that sets `EvalFile` first does not decode the default one
+for nothing. The first `isready` says which network was loaded (`EvalFile
+loaded <path> (...)` or `embedded network maskfish.nnue loaded (...)`, with the
+md5 of the decoded network), and so does every `setoption name EvalFile`. `compiler` says
 whether a network is embedded and its size. The `selfplay` command's `evalfile`
 does not fall back: a file it cannot load is an error.
 

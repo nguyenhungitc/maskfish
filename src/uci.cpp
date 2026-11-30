@@ -22,6 +22,7 @@
 #include "search.h"
 
 #include <algorithm>
+#include <iterator>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -61,7 +62,9 @@ const char* BENCH_FENS[] = {
 // The default value of EvalFile. The network is, in this order: the file EvalFile names (a relative path in the
 // current directory, else next to the engine), then the network embedded in the binary (src/embedded.h) when
 // EvalFile is empty, is the default name and no such file exists, or names a file that cannot be loaded. Without
-// either the engine searches with the classical evaluation and reports an error.
+// either the engine searches with the classical evaluation and reports an error. The network of the default value
+// is loaded at the first command that needs a network (isready, go, eval, bench, ...), not at startup: a GUI or
+// match tool that sets EvalFile first does not decode the default network for nothing.
 constexpr const char* DEFAULT_NET = "maskfish.nnue";
 
 #ifndef MASKFISH_BUILD
@@ -115,16 +118,20 @@ struct Engine {
     Position pos;
     Searcher searcher{1, 64};
     std::thread thread;
-    std::vector<std::string> netNote;  // what the first isready reports about the network loaded at startup
+    std::vector<std::string> netNote;  // what the first isready reports about the network of the default EvalFile
     bool firstReady = true;
+    bool netPending = true;  // the network of the default EvalFile is not loaded yet (ensure_net)
     int multiPV = 1;
     bool ponderOpt = false;  // UCI option Ponder: bestmove then names a move to ponder on
     // The last `position` command was refused, whole (a bad fen) or from one of its moves on: the position held
     // is not the one the GUI means, and `go` does not search it.
     bool posRefused = false;
 
-    Engine() {
-        pos.set_fen(START_FEN);
+    Engine() { pos.set_fen(START_FEN); }
+    // Loads the network of the default EvalFile, once, unless EvalFile was set before.
+    void ensure_net() {
+        if (!netPending) return;
+        netPending = false;
         netNote = load_net(DEFAULT_NET);
     }
     // Loads the network for the value of EvalFile (see DEFAULT_NET) and returns the info strings that say what
@@ -230,6 +237,7 @@ struct Engine {
         else if (named("Ponder")) ponderOpt = value == "true";  // the engine ponders when it is sent go ponder
         else if (named("HNNScale")) { if (spin(100, 4000)) { hnn::g_scale = v; searcher.clear(); } }  // permille of the net's value
         else if (named("EvalFile")) {
+            netPending = false;   // this value replaces the default one
             firstReady = false;  // the answer below says what is loaded
             for (const std::string& l : load_net(value)) out("info string " + l);
             searcher.clear();
@@ -390,6 +398,12 @@ int uci_loop(int argc, char** argv) {
         std::istringstream is(line);
         std::string cmd;
         is >> cmd;
+        // Every command but those that never evaluate gets the network of the default EvalFile first, if it is
+        // still to be loaded (selfplay too: its own evalfile then replaces it).
+        static const char* const NO_NET[] = {"", "uci", "setoption", "position", "ucinewgame", "stop", "quit",
+                                             "ponderhit", "d", "moves", "perft", "perftc", "see", "compiler"};
+        if (std::none_of(std::begin(NO_NET), std::end(NO_NET), [&](const char* c) { return cmd == c; }))
+            engine.ensure_net();
         if (cmd == "uci") engine.cmd_uci();
         else if (cmd == "isready") engine.cmd_isready();
         else if (cmd == "ponderhit") engine.searcher.ponderhit();
