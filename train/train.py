@@ -480,7 +480,6 @@ def main():
     print(f"train {len(raw)} of {n_all} records, val {len(vraw)} ({time.time()-t0:.0f}s)", flush=True)
     host = raw if torch.is_tensor(raw) else torch.from_numpy(raw)
     val = torch.from_numpy(np.ascontiguousarray(vraw)).to(dev)
-    hfeat = HFeaturizer(dev, args.kb_scheme)
     teacher = load_teacher(args, dev)
 
     def teach(data):
@@ -534,6 +533,7 @@ def main():
         else:
             net = HNN.from_state(torch.load(args.init, map_location="cpu")).to(dev)
     print(f"head L1 {net.L1} L2 {net.L2} sq2 {net.sq2} (L2 input {net.L2IN})", flush=True)
+    hfeat = HFeaturizer(dev, net.scheme)   # the net's own scheme (that of --init, else --kb-scheme)
     if args.wd > 0:
         decay = [net.ft, net.l1w, net.l2w, net.ow]
         rest = [p for p in net.parameters() if all(p is not q for q in decay)]
