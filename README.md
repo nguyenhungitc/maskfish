@@ -39,7 +39,12 @@ The repository also contains:
 
 The engine evaluates with an HNN network: a raw `.hnn` file (magic
 `JQHNNUE1`) or a compressed `.nnue` (`JQHNNL01`, `JQHNNZ01`), recognised by its
-first bytes whatever the file name.
+first bytes whatever the file name. A network may have threat features (a
+`JQT1THR1` trailer, see [Network](#network-srchnn) below), which make the file
+much larger: 91,521 × Wt bytes more, 11.7 MB for Wt = 128. `jqnz_tool z`
+(`JQHNNZ01`) packs such a network smallest but takes about 1.5 s to decode it
+at every load; `jqnz_tool leb` (`JQHNNL01`) keeps the trailer as it is and
+decodes in about 0.1 s.
 
 The official network, `maskfish.nnue`, is published as the single file of the
 hidden git ref `refs/assets/net` of this repository (by
@@ -52,6 +57,7 @@ release archive take it:
 sh scripts/net.sh                       # nets/maskfish.nnue from refs/assets/net
 sh scripts/push_net.sh path/to/net      # publish another network as refs/assets/net
 build/jqnz_tool z best.hnn best.nnue    # a trained .hnn packed into the compressed form
+build/jqnz_tool leb best.hnn best.nnue  # the same for a net with threat features (fast to decode)
 ```
 
 The engine loads its network in this order:
@@ -368,7 +374,15 @@ up to six outcomes.
   piece kinds (own and opponent's `K R N B A C P` and face-down) on 90 points,
   oriented to the perspective's home rank, and 30 urn thresholds
   `urn[c][t] >= j`.
-* Layers: inputs → W (256 for the published net) int16 accumulators and 16
+* Threat features (optional, [`src/hnn/threats.h`](src/hnn/threats.h)): one
+  input per attack in the position, an attacker (any piece but a king) on
+  one point that attacks a piece (but a king) of either side on another, by
+  the engine's movement rules (face-down pieces move as the piece of their
+  start point, with the face-down limits; kings block and screen), oriented
+  and mirrored like the other inputs: 91,521 inputs, of which a position has
+  a few dozen. Each adds an int8 row into the first Wt accumulator lanes; a
+  move changes a handful of them, generated from the bitboards before it.
+* Layers: inputs → W (768 for the published net, Wt 128) int16 accumulators and 16
   PSQT columns, the same weights for both perspectives, updated incrementally;
   the pairwise product of each half → W bytes; one of 16 layer stacks (by the
   number of pieces and whether any is face down): W → 16 → [square, clipped]
@@ -388,8 +402,8 @@ trains on TrainRecords, the 112-byte records of the engine's `selfplay`
 command (`src/selfplay.cpp`, `train/records.py`), and writes `best.hnn` and
 `last.hnn` with their `.pt` states. `--init` takes a net file, such as the
 published `maskfish.nnue`, and continues from its weights exactly (with its
-width, king buckets and head), so the next network starts from the current
-one:
+width, king buckets, head and threat features), so the next network starts
+from the current one:
 
 ```sh
 printf 'selfplay evalfile nets/maskfish.nnue games 20000 nodes 5000 threads 8 out data/gen0.bin\nquit\n' | build/maskfish
@@ -404,12 +418,15 @@ python3 train/train.py data/gen0.bin --val-file data/val0.bin --init nets/maskfi
 * Training target, in win-probability space: `wt · sigmoid(teacher / K) +
   ws · sigmoid(score / K) + wr · (result + 1) / 2`, with `K` fitted on the data
   (`--k` fixes it). The teacher (`--teacher`) is an HNN net with the standard
-  head, evaluated exactly as the engine does (`train/hnn_ref.py`); `--wt 0`
-  trains without one. Quantisation-aware in the last quarter of the steps
+  head, with or without threat features, evaluated exactly as the engine does
+  (`train/hnn_ref.py`); `--wt 0` trains without one. Quantisation-aware in the last quarter of the steps
   (`--qat-from`).
 * A new network from scratch: `--width`, `--kb-scheme` (0 to 3, the schemes
-  above), `--l1`/`--l2`/`--sq2`. `train/hnn_file.py` reads and writes net
-  files as weights (numpy only).
+  above), `--l1`/`--l2`/`--sq2`. `--threats WT` gives a network threat
+  features of WT lanes (a multiple of 32 up to the width), a new one or one of
+  `--init` that has none, as zero rows: it starts as it was. The features are
+  computed on the device (`train/threats.py`, the same as the engine's).
+  `train/hnn_file.py` reads and writes net files as weights (numpy only).
 
 A new network must then win an SPRT against the current one
 (`tools/match.py`). `scripts/pipeline.sh` does all of this for one generation

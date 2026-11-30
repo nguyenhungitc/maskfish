@@ -11,7 +11,9 @@
 #
 # file defaults to nets/maskfish.nnue, remote to origin. The file must be a
 # network the engine reads: an HNN net, raw (.hnn from train/train.py) or
-# compressed (tools/hnn/jqnz_tool z NET.hnn NET.nnue: a smaller file). Over ssh
+# compressed (tools/hnn/jqnz_tool z NET.hnn NET.nnue: a smaller file; for a net
+# with threat features jqnz_tool leb, which the engine decodes in about 0.1 s
+# instead of 1.5 s at every start, the embedded net included). Over ssh
 # with a key that has a passphrase, only the push asks for it (once).
 #
 # The ref is not shown on GitHub (files, branches, tags) nor by
