@@ -61,10 +61,10 @@ std::unique_ptr<uint8_t[], FreeDel> g_l1w;
 int g_thrOn = 0, g_thrWt = 0;
 std::unique_ptr<int8_t[], FreeDel> g_thrW;
 // Add all active threat rows of board b for perspective p / mirror m into v (in place).
-void add_threats(const Piece* b, int p, int m, int16_t* v, int32_t* ps) {
+void add_threats(const Piece* b, int p, int m, int16_t* v) {
     uint32_t idx[thr::MAX_ACTIVE];
     const int n = thr::active(b, p, m, idx);
-    nnk::apply_thr(nullptr, nullptr, g_W, v, ps, v, ps, nullptr, 0, nullptr, 0, g_thrW.get(), g_thrWt, idx, n, nullptr, 0);
+    nnk::thr_rows(v, g_thrW.get(), g_thrWt, idx, n, nullptr, 0);
 }
 alignas(64) int32_t g_l1b[NSTACKS][L1];
 alignas(64) int32_t g_l2b[NSTACKS][L2];
@@ -344,7 +344,7 @@ void refresh(const Position& pos, Acc& acc) {
         uint16_t f[64];
         const int n = features(pos, Color(p), m.kb[p], m.mirror[p], f);
         finny_refresh(p, m.kb[p], m.mirror[p], f, n, acc.v[p], acc.ps[p]);
-        if (g_thrOn) add_threats(pos.board, p, m.mirror[p], acc.v[p], acc.ps[p]);
+        if (g_thrOn) add_threats(pos.board, p, m.mirror[p], acc.v[p]);
     }
 }
 
@@ -356,7 +356,7 @@ void refresh_nocache(const Position& pos, Acc& acc) {
         uint16_t f[64];
         const int n = features(pos, Color(p), m.kb[p], m.mirror[p], f);
         apply(acc.v[p], acc.ps[p], g_ftB, zero, f, n, nullptr, 0);
-        if (g_thrOn) add_threats(pos.board, p, m.mirror[p], acc.v[p], acc.ps[p]);
+        if (g_thrOn) add_threats(pos.board, p, m.mirror[p], acc.v[p]);
     }
 }
 
@@ -431,7 +431,7 @@ void update(const Acc& prev, Acc& next, const Delta& d) {
                 uint16_t f[64];
                 std::memcpy(f, d.full[p], sizeof(uint16_t) * std::size_t(d.nFull[p]));
                 finny_refresh(p, d.m.kb[p], d.m.mirror[p], f, d.nFull[p], next.v[p], next.ps[p]);
-                add_threats(d.after, p, d.m.mirror[p], next.v[p], next.ps[p]);
+                add_threats(d.after, p, d.m.mirror[p], next.v[p]);
                 continue;
             }
             uint32_t ta[thr::MAX_DIRTY], tr[thr::MAX_DIRTY];
@@ -442,8 +442,8 @@ void update(const Acc& prev, Acc& next, const Delta& d) {
                 if (x < 0) continue;
                 if (d.thr[i] >> 31) ta[na++] = uint32_t(x); else tr[nrm++] = uint32_t(x);
             }
-            nnk::apply_thr(g_ftW.get(), g_psqt.get(), g_W, next.v[p], next.ps[p], prev.v[p], prev.ps[p], d.add[p], d.nAdd,
-                           d.rem[p], d.nRem, g_thrW.get(), g_thrWt, ta, na, tr, nrm);
+            apply(next.v[p], next.ps[p], prev.v[p], prev.ps[p], d.add[p], d.nAdd, d.rem[p], d.nRem);
+            nnk::thr_rows(next.v[p], g_thrW.get(), g_thrWt, ta, na, tr, nrm);
         }
     } else
     for (int p = 0; p < 2; ++p) {

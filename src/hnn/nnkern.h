@@ -299,149 +299,60 @@ inline void apply(const int16_t* ftW, const int32_t* psqt, int W, int16_t* dst, 
 #endif
 }
 
-// Same as apply() plus int8 threat rows (thrW + f * W, sign-extended; no PSQT columns).
-inline void apply_thr(const int16_t* ftW, const int32_t* psqt, int W, int16_t* dst, int32_t* pdst, const int16_t* src,
-                      const int32_t* psrc, const uint16_t* add, int nAdd, const uint16_t* rem, int nRem,
-                      const int8_t* thrW, int Wt, const uint32_t* tAdd, int ntA, const uint32_t* tRem, int ntR) {
-    auto wrow = [&](int f) { return ftW + std::size_t(f) * std::size_t(W); };
-    auto trow = [&](uint32_t f) { return thrW + std::size_t(f) * std::size_t(Wt); };  // threat rows cover lanes [0, Wt)
-    auto prow = [&](int f) { return psqt + std::size_t(f) * NPSQT; };
-    (void)wrow; (void)prow;  // not used by every instruction-set path
+// Threat rows (int8, sign-extended) added into / taken from lanes [0, Wt) of v, in place (Wt % 32 == 0; row f at
+// thrW + f * Wt). The piece-square part of a move is apply()'s; the sums wrap modulo 2^16 per lane as apply()'s.
+// thr_block: NR registers of lanes from c (a constant, so that they stay in registers).
+template <int NR>
+inline void thr_block(int16_t* v, const int8_t* thrW, int Wt, int c, const uint32_t* tAdd, int ntA, const uint32_t* tRem,
+                      int ntR) {
+    auto trow = [&](uint32_t f) { return thrW + std::size_t(f) * std::size_t(Wt) + c; };
 #if defined(JQ_SNN_AVX512)
-    for (int c = 0; c < W; c += 128) {
-        __m512i r0 = _mm512_load_si512(src + c), r1 = _mm512_load_si512(src + c + 32),
-                r2 = _mm512_load_si512(src + c + 64), r3 = _mm512_load_si512(src + c + 96);
-        for (int i = 0; i < nAdd; ++i) {
-            const int16_t* w = wrow(add[i]) + c;
-            r0 = _mm512_add_epi16(r0, _mm512_load_si512(w)); r1 = _mm512_add_epi16(r1, _mm512_load_si512(w + 32));
-            r2 = _mm512_add_epi16(r2, _mm512_load_si512(w + 64)); r3 = _mm512_add_epi16(r3, _mm512_load_si512(w + 96));
-        }
-        for (int i = 0; i < nRem; ++i) {
-            const int16_t* w = wrow(rem[i]) + c;
-            r0 = _mm512_sub_epi16(r0, _mm512_load_si512(w)); r1 = _mm512_sub_epi16(r1, _mm512_load_si512(w + 32));
-            r2 = _mm512_sub_epi16(r2, _mm512_load_si512(w + 64)); r3 = _mm512_sub_epi16(r3, _mm512_load_si512(w + 96));
-        }
-        // a 128-lane chunk may extend past Wt (Wt % 32 == 0 but Wt % 128 != 0, e.g. Wt 32/64/96):
-        // only the 32-lane registers inside [0, Wt) take threat rows; the old code read the NEXT rows' bytes into lanes >= Wt.
-        if (c + 128 <= Wt) {
-            for (int i = 0; i < ntA; ++i) {
-                const int8_t* w = trow(tAdd[i]) + c;
-                r0 = _mm512_add_epi16(r0, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i*)w)));
-                r1 = _mm512_add_epi16(r1, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i*)(w + 32))));
-                r2 = _mm512_add_epi16(r2, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i*)(w + 64))));
-                r3 = _mm512_add_epi16(r3, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i*)(w + 96))));
-            }
-            for (int i = 0; i < ntR; ++i) {
-                const int8_t* w = trow(tRem[i]) + c;
-                r0 = _mm512_sub_epi16(r0, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i*)w)));
-                r1 = _mm512_sub_epi16(r1, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i*)(w + 32))));
-                r2 = _mm512_sub_epi16(r2, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i*)(w + 64))));
-                r3 = _mm512_sub_epi16(r3, _mm512_cvtepi8_epi16(_mm256_load_si256((const __m256i*)(w + 96))));
-            }
-        } else if (c < Wt) {
-            const int nr = (Wt - c) / 32;   // 1..3 registers inside [0, Wt)
-            for (int i = 0; i < ntA; ++i) {
-                const int8_t* w = trow(tAdd[i]) + c;
-                r0 = _mm512_add_epi16(r0, _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i*)w)));
-                if (nr > 1) r1 = _mm512_add_epi16(r1, _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i*)(w + 32))));
-                if (nr > 2) r2 = _mm512_add_epi16(r2, _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i*)(w + 64))));
-            }
-            for (int i = 0; i < ntR; ++i) {
-                const int8_t* w = trow(tRem[i]) + c;
-                r0 = _mm512_sub_epi16(r0, _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i*)w)));
-                if (nr > 1) r1 = _mm512_sub_epi16(r1, _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i*)(w + 32))));
-                if (nr > 2) r2 = _mm512_sub_epi16(r2, _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i*)(w + 64))));
-            }
-        }
-        _mm512_store_si512(dst + c, r0); _mm512_store_si512(dst + c + 32, r1);
-        _mm512_store_si512(dst + c + 64, r2); _mm512_store_si512(dst + c + 96, r3);
-    }
-    __m512i p = _mm512_loadu_si512(psrc);
-    for (int i = 0; i < nAdd; ++i) p = _mm512_add_epi32(p, _mm512_loadu_si512(prow(add[i])));
-    for (int i = 0; i < nRem; ++i) p = _mm512_sub_epi32(p, _mm512_loadu_si512(prow(rem[i])));
-    _mm512_storeu_si512(pdst, p);
+    __m512i r[NR];
+    for (int j = 0; j < NR; ++j) r[j] = _mm512_load_si512(v + c + 32 * j);
+    for (int i = 0; i < ntA; ++i)
+        for (int j = 0; j < NR; ++j) r[j] = _mm512_add_epi16(r[j], _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i*)(trow(tAdd[i]) + 32 * j))));
+    for (int i = 0; i < ntR; ++i)
+        for (int j = 0; j < NR; ++j) r[j] = _mm512_sub_epi16(r[j], _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i*)(trow(tRem[i]) + 32 * j))));
+    for (int j = 0; j < NR; ++j) _mm512_store_si512(v + c + 32 * j, r[j]);
 #elif defined(JQ_SNN_AVX2)
-    for (int c = 0; c < W; c += 64) {
-        __m256i r0 = _mm256_load_si256((const __m256i*)(src + c)), r1 = _mm256_load_si256((const __m256i*)(src + c + 16)),
-                r2 = _mm256_load_si256((const __m256i*)(src + c + 32)), r3 = _mm256_load_si256((const __m256i*)(src + c + 48));
-        for (int i = 0; i < nAdd; ++i) {
-            const int16_t* w = wrow(add[i]) + c;
-            r0 = _mm256_add_epi16(r0, _mm256_load_si256((const __m256i*)w));
-            r1 = _mm256_add_epi16(r1, _mm256_load_si256((const __m256i*)(w + 16)));
-            r2 = _mm256_add_epi16(r2, _mm256_load_si256((const __m256i*)(w + 32)));
-            r3 = _mm256_add_epi16(r3, _mm256_load_si256((const __m256i*)(w + 48)));
-        }
-        for (int i = 0; i < nRem; ++i) {
-            const int16_t* w = wrow(rem[i]) + c;
-            r0 = _mm256_sub_epi16(r0, _mm256_load_si256((const __m256i*)w));
-            r1 = _mm256_sub_epi16(r1, _mm256_load_si256((const __m256i*)(w + 16)));
-            r2 = _mm256_sub_epi16(r2, _mm256_load_si256((const __m256i*)(w + 32)));
-            r3 = _mm256_sub_epi16(r3, _mm256_load_si256((const __m256i*)(w + 48)));
-        }
-        // a 64-lane chunk may extend past Wt (Wt 32, 96, ...): lanes >= Wt must get no threat
-        // rows. The old code loaded 64 bytes from row f at offset c for every chunk with c < Wt, i.e. for Wt 32 lanes 32..63
-        // received row f+1's lanes 0..31. Wt % 64 == 0: unchanged path.
-        if (c + 64 <= Wt) {
-            for (int i = 0; i < ntA; ++i) {
-                const int8_t* w = trow(tAdd[i]) + c;
-                r0 = _mm256_add_epi16(r0, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)w)));
-                r1 = _mm256_add_epi16(r1, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)(w + 16))));
-                r2 = _mm256_add_epi16(r2, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)(w + 32))));
-                r3 = _mm256_add_epi16(r3, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)(w + 48))));
-            }
-            for (int i = 0; i < ntR; ++i) {
-                const int8_t* w = trow(tRem[i]) + c;
-                r0 = _mm256_sub_epi16(r0, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)w)));
-                r1 = _mm256_sub_epi16(r1, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)(w + 16))));
-                r2 = _mm256_sub_epi16(r2, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)(w + 32))));
-                r3 = _mm256_sub_epi16(r3, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)(w + 48))));
-            }
-        } else if (c < Wt) {   // Wt % 32 == 0 -> exactly lanes [c, c + 32) = r0, r1
-            for (int i = 0; i < ntA; ++i) {
-                const int8_t* w = trow(tAdd[i]) + c;
-                r0 = _mm256_add_epi16(r0, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)w)));
-                r1 = _mm256_add_epi16(r1, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)(w + 16))));
-            }
-            for (int i = 0; i < ntR; ++i) {
-                const int8_t* w = trow(tRem[i]) + c;
-                r0 = _mm256_sub_epi16(r0, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)w)));
-                r1 = _mm256_sub_epi16(r1, _mm256_cvtepi8_epi16(_mm_load_si128((const __m128i*)(w + 16))));
-            }
-        }
-        _mm256_store_si256((__m256i*)(dst + c), r0); _mm256_store_si256((__m256i*)(dst + c + 16), r1);
-        _mm256_store_si256((__m256i*)(dst + c + 32), r2); _mm256_store_si256((__m256i*)(dst + c + 48), r3);
-    }
-    for (int h = 0; h < NPSQT; h += 8) {
-        __m256i p = _mm256_loadu_si256((const __m256i*)(psrc + h));
-        for (int i = 0; i < nAdd; ++i) p = _mm256_add_epi32(p, _mm256_loadu_si256((const __m256i*)(prow(add[i]) + h)));
-        for (int i = 0; i < nRem; ++i) p = _mm256_sub_epi32(p, _mm256_loadu_si256((const __m256i*)(prow(rem[i]) + h)));
-        _mm256_storeu_si256((__m256i*)(pdst + h), p);
-    }
+    __m256i r[NR];
+    for (int j = 0; j < NR; ++j) r[j] = _mm256_load_si256((const __m256i*)(v + c + 16 * j));
+    for (int i = 0; i < ntA; ++i)
+        for (int j = 0; j < NR; ++j) r[j] = _mm256_add_epi16(r[j], _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i*)(trow(tAdd[i]) + 16 * j))));
+    for (int i = 0; i < ntR; ++i)
+        for (int j = 0; j < NR; ++j) r[j] = _mm256_sub_epi16(r[j], _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i*)(trow(tRem[i]) + 16 * j))));
+    for (int j = 0; j < NR; ++j) _mm256_store_si256((__m256i*)(v + c + 16 * j), r[j]);
 #elif defined(JQ_SNN_V128)
-    apply(ftW, psqt, W, dst, pdst, src, psrc, add, nAdd, rem, nRem);
-    for (int c = 0; c < Wt && c < W; c += 32) {
-        v128::I16 r[4];
-        for (int j = 0; j < 4; ++j) r[j] = v128::ld16(dst + c + 8 * j);
-        for (int i = 0; i < ntA; ++i) { const int8_t* w = trow(tAdd[i]) + c; for (int j = 0; j < 4; ++j) r[j] = v128::add16(r[j], v128::sx8(w + 8 * j)); }
-        for (int i = 0; i < ntR; ++i) { const int8_t* w = trow(tRem[i]) + c; for (int j = 0; j < 4; ++j) r[j] = v128::sub16(r[j], v128::sx8(w + 8 * j)); }
-        for (int j = 0; j < 4; ++j) v128::st16(dst + c + 8 * j, r[j]);
-    }
+    v128::I16 r[NR];
+    for (int j = 0; j < NR; ++j) r[j] = v128::ld16(v + c + 8 * j);
+    for (int i = 0; i < ntA; ++i)
+        for (int j = 0; j < NR; ++j) r[j] = v128::add16(r[j], v128::sx8(trow(tAdd[i]) + 8 * j));
+    for (int i = 0; i < ntR; ++i)
+        for (int j = 0; j < NR; ++j) r[j] = v128::sub16(r[j], v128::sx8(trow(tRem[i]) + 8 * j));
+    for (int j = 0; j < NR; ++j) v128::st16(v + c + 8 * j, r[j]);
 #else
-    for (int c = 0; c < W; ++c) {
-        uint16_t v = uint16_t(src[c]);
-        for (int i = 0; i < nAdd; ++i) v = uint16_t(v + uint16_t(wrow(add[i])[c]));
-        for (int i = 0; i < nRem; ++i) v = uint16_t(v - uint16_t(wrow(rem[i])[c]));
-        if (c < Wt) for (int i = 0; i < ntA; ++i) v = uint16_t(v + uint16_t(int16_t(trow(tAdd[i])[c])));
-        if (c < Wt) for (int i = 0; i < ntR; ++i) v = uint16_t(v - uint16_t(int16_t(trow(tRem[i])[c])));
-        dst[c] = int16_t(v);
-    }
-    for (int b = 0; b < NPSQT; ++b) {
-        uint32_t v = uint32_t(psrc[b]);
-        for (int i = 0; i < nAdd; ++i) v += uint32_t(prow(add[i])[b]);
-        for (int i = 0; i < nRem; ++i) v -= uint32_t(prow(rem[i])[b]);
-        pdst[b] = int32_t(v);
+    for (int k = c; k < c + 32 * NR; ++k) {
+        uint16_t x = uint16_t(v[k]);
+        for (int i = 0; i < ntA; ++i) x = uint16_t(x + uint16_t(int16_t(trow(tAdd[i])[k - c])));
+        for (int i = 0; i < ntR; ++i) x = uint16_t(x - uint16_t(int16_t(trow(tRem[i])[k - c])));
+        v[k] = int16_t(x);
     }
 #endif
+}
+inline void thr_rows(int16_t* v, const int8_t* thrW, int Wt, const uint32_t* tAdd, int ntA, const uint32_t* tRem, int ntR) {
+    // Blocks of 128 lanes (4 registers of 32 with AVX-512, 8 of 16 with AVX2: two blocks of 4), then the rest by 32.
+#if defined(JQ_SNN_AVX512)
+    constexpr int L = 32;   // lanes per register
+#elif defined(JQ_SNN_AVX2)
+    constexpr int L = 16;
+#elif defined(JQ_SNN_V128)
+    constexpr int L = 8;
+#else
+    constexpr int L = 32;
+#endif
+    int c = 0;
+    for (; c + 4 * L <= Wt; c += 4 * L) thr_block<4>(v, thrW, Wt, c, tAdd, ntA, tRem, ntR);
+    for (; c + 32 <= Wt; c += 32) thr_block<32 / L>(v, thrW, Wt, c, tAdd, ntA, tRem, ntR);
 }
 
 #if defined(JQ_SNN_AVX2) || defined(JQ_SNN_V128)

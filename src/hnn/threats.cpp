@@ -25,7 +25,8 @@
 #include <immintrin.h>
 #endif
 
-// Portable fallbacks of the bit instructions used below, for targets without BMI1 / LZCNT / BMI2.
+// Portable fallbacks of the bit instructions used below, for targets without BMI1 / LZCNT / BMI2 (PEXT is used only
+// with MASKFISH_PEXT on a BMI2 target, as in bitboard.h).
 #if !defined(__BMI__)
 static inline unsigned thr_tzcnt_u32(unsigned x) { return x ? unsigned(__builtin_ctz(x)) : 32u; }
 static inline unsigned thr_blsr_u32(unsigned x) { return x & (x - 1u); }
@@ -38,13 +39,7 @@ static inline unsigned thr_lzcnt_u32(unsigned x) { return x ? unsigned(__builtin
 #endif
 #if !defined(__BMI2__)
 static inline unsigned thr_bzhi_u32(unsigned x, unsigned n) { n &= 0xFFu; return n >= 32u ? x : (x & ((1u << n) - 1u)); }
-static inline unsigned long long thr_pext_u64(unsigned long long x, unsigned long long m) {
-    unsigned long long r = 0, bit = 1;
-    while (m) { const unsigned long long low = m & (0ull - m); if (x & low) r |= bit; bit <<= 1; m &= m - 1; }
-    return r;
-}
 #define _bzhi_u32 thr_bzhi_u32
-#define _pext_u64 thr_pext_u64
 #endif
 
 namespace jq::thr {
@@ -370,8 +365,8 @@ int active(const Piece* b, int p, int m, uint32_t* idx) {
 // =====================================================================================================================
 // Gen3: bitboard-input generator (gen_move_bb). The same tuple multiset as gen_move_ref (tests/threat_test.cpp).
 //  - no AVX2 rebuild of occupancy / kind sets / K[] from the board: the caller passes Position's incremental bitboards
-//  - first / second blockers of the 4 rays: rank occupancy by shift, file occupancy by PEXT (two 64-bit halves), then
-//    tzcnt / lzcnt on the line occupancy
+//  - first / second blockers of the 4 rays: rank occupancy by shift, file occupancy by one multiply (by PEXT with
+//    MASKFISH_PEXT), then tzcnt / lzcnt on the line occupancy
 //  - incoming attackers (rook / cannon via the blocker squares, leapers via masks, soldiers via SoldierFrom-like masks)
 //    are collected into one 128-bit set, then emitted (avg ~1 attacker instead of 12 branchless checks x 2 emits)
 //  - role tests are bit tests on the role sets (no K[] array)
@@ -440,10 +435,7 @@ struct Gen3 {
     uint32_t* out;
     int n = 0;
     BB occ = 0, rk = 0, cn = 0, hz = 0, el = 0, ad = 0, so = 0, red = 0, blk = 0, dk = 0, kg = 0;
-    inline void emit_if(bool c, bool add, Piece a, int from, Piece v, int to) {
-        out[n] = pack(add, a, from, v, to);
-        n += int(c);
-    }
+    BB X1 = 0, X2 = 0;  // of the square last scanned: its first / second blockers on the four rays
     inline void emit(bool add, Piece a, int from, Piece v, int to) { out[n++] = pack(add, a, from, v, to); }
     inline BB* rolebb(int k) {
         switch (k) { case ROOK: return &rk; case CANNON: return &cn; case HORSE: return &hz; case ELEPHANT: return &el;
@@ -461,11 +453,18 @@ struct Gen3 {
         if (type_of(p) == DARK) dk |= m;
         if (BB* r = rolebb(MK[p][s])) *r |= m;
     }
-    inline void scan(int s, int (&f1)[4], int (&f2)[4]) const {
+    inline void scan(int s, int (&f1)[4], int (&f2)[4]) {
         const int f = file_of(s), r = rank_of(s);
-        const uint64_t lo = uint64_t(occ), hi = uint64_t(occ >> 64);
         const uint32_t ro = uint32_t(occ >> (9 * r)) & 0x1FFu & ~(1u << f);
+#if defined(MASKFISH_PEXT) && defined(__BMI2__)  // as BB::scan4: PEXT only where it is fast
+        const uint64_t lo = uint64_t(occ), hi = uint64_t(occ >> 64);
         const uint32_t fo = (uint32_t(_pext_u64(lo, FLO[f])) | (uint32_t(_pext_u64(hi, FHI[f])) << FNLO[f])) & ~(1u << r);
+#else  // the file's bits by one multiply: file f = bits f + 9 i of occ; i < 8 in the low word, 8 and 9 above
+        const BB sh = occ >> f;
+        const uint64_t l8 = ((uint64_t(sh) & 0x8040201008040201ull) * 0x0101010101010101ull) >> 56;
+        const uint64_t h = uint64_t(sh >> 64);
+        const uint32_t fo = (uint32_t(l8) | uint32_t((h >> 8) & 1) << 8 | uint32_t((h >> 17) & 1) << 9) & ~(1u << r);
+#endif
         {
             uint32_t u = fo >> (r + 1);
             const int t1 = int(_tzcnt_u32(u)); u = _blsr_u32(u); const int t2 = int(_tzcnt_u32(u));
@@ -482,23 +481,30 @@ struct Gen3 {
             const int d1 = 31 - int(_lzcnt_u32(dn)); const int d2 = 31 - int(_lzcnt_u32(_bzhi_u32(dn, uint32_t(d1) & 255u)));
             f1[3] = d1 >= 0 ? 9 * r + d1 : SENT3; f2[3] = d2 >= 0 ? 9 * r + d2 : SENT3;
         }
+        X1 = SQB[f1[0]] | SQB[f1[1]] | SQB[f1[2]] | SQB[f1[3]];
+        X2 = SQB[f2[0]] | SQB[f2[1]] | SQB[f2[2]] | SQB[f2[3]];
     }
-    // targets (valid victims) of piece pc on s, as one set; branch-free over the movement kind
-    inline BB targets(Piece pc, int s, const int (&f1)[4], const int (&f2)[4]) const {
+    // targets (valid victims) of piece pc on s (the square last scanned), as one set
+    inline BB targets(Piece pc, int s) const {
         const int k = MK[pc][s];
         const Color c = color_of(pc);
         const bool dark = type_of(pc) == DARK;
-        auto mk = [](bool x) { return BB(0) - BB(x); };
-        BB t = mk(k == ROOK) & (SQB[f1[0]] | SQB[f1[1]] | SQB[f1[2]] | SQB[f1[3]]);
-        t |= mk(k == CANNON) & (SQB[f2[0]] | SQB[f2[1]] | SQB[f2[2]] | SQB[f2[3]]);
-        if (k == HORSE) { BB m = HTO3[s] & occ; for_each(m, [&](int x) { if (!b[LEG3[s][x]]) t |= SQB[x]; }); }
-        else if (k == ELEPHANT) { BB m = ETO3[s] & occ & (dark ? HALF3[c] : ~BB(0)); for_each(m, [&](int x) { if (!b[EYE3[s][x]]) t |= SQB[x]; }); }
-        t |= mk(k == ADVISOR) & ATO3[s] & (dark ? PAL3[c] : ~BB(0));
-        t |= mk(k == SOLDIER) & STO3[c][s];
+        BB t = 0;
+        switch (k) {
+        case ROOK: t = X1; break;
+        case CANNON: t = X2; break;
+        case HORSE: for_each(HTO3[s] & occ, [&](int x) { if (!b[LEG3[s][x]]) t |= SQB[x]; }); break;
+        case ELEPHANT:
+            for_each(ETO3[s] & occ & (dark ? HALF3[c] : ~BB(0)), [&](int x) { if (!b[EYE3[s][x]]) t |= SQB[x]; });
+            break;
+        case ADVISOR: t = ATO3[s] & (dark ? PAL3[c] : ~BB(0)); break;
+        case SOLDIER: t = STO3[c][s]; break;
+        default: break;
+        }
         return t & occ & ~kg;
     }
-    void outgoing(Piece pc, int s, bool add, const int (&f1)[4], const int (&f2)[4]) {
-        for_each(targets(pc, s, f1, f2), [&](int x) { emit(add, pc, s, b[x], x); });
+    void outgoing(Piece pc, int s, bool add) {
+        for_each(targets(pc, s), [&](int x) { emit(add, pc, s, b[x], x); });
     }
     template <class F> static inline void for_each(BB m, F&& f) {
         uint64_t lo = uint64_t(m), hi = uint64_t(m >> 64);
@@ -506,8 +512,8 @@ struct Gen3 {
         while (hi) { f(64 + __builtin_ctzll(hi)); hi &= hi - 1; }
     }
     // v is a valid victim (not a king); v2 may be 0 (no swap)
-    void incoming(int s, Piece v, bool add, Piece v2, const int (&f1)[4], const int (&f2)[4]) {
-        BB A = ((SQB[f1[0]] | SQB[f1[1]] | SQB[f1[2]] | SQB[f1[3]]) & rk) | ((SQB[f2[0]] | SQB[f2[1]] | SQB[f2[2]] | SQB[f2[3]]) & cn);
+    void incoming(int s, Piece v, bool add, Piece v2) {
+        BB A = (X1 & rk) | (X2 & cn);
         A |= ((SFROM[RED][s] & red) | (SFROM[BLACK][s] & blk)) & so;
         if (BB m = HTO3[s] & hz) for_each(m, [&](int p) { if (!b[LEG3[p][s]]) A |= SQB[p]; });
         // face-down elephants only within their own half, face-down advisors only into their palace
@@ -517,13 +523,24 @@ struct Gen3 {
         else for_each(A, [&](int p) { emit(add, b[p], p, v, s); });
     }
     void discovered(int s, bool add, const int (&f1)[4], const int (&f2)[4]) {
+        // Line attacks through s, for each direction d (x first and second beyond s along d, y along the other way):
+        // bit 4 d: a rook x1 attacks y1, + 1: a cannon x1 attacks y1, + 2: a cannon x1 attacks y2, + 3: a cannon x2
+        // attacks y1. The conditions first, then the few tuples that hold.
+        uint32_t hit = 0;
         for (int d = 0; d < 4; ++d) {
             const int od = d ^ 1, x1 = f1[d], x2 = f2[d], y1 = f1[od], y2 = f2[od];
-            const bool v1 = VV3[b[y1]], r1 = tb(rk, x1), c1 = tb(cn, x1);
-            emit_if(r1 & v1, !add, b[x1], x1, b[y1], y1);
-            emit_if(c1 & v1, add, b[x1], x1, b[y1], y1);
-            emit_if(c1 & VV3[b[y2]], !add, b[x1], x1, b[y2], y2);
-            emit_if(tb(cn, x2) & v1, !add, b[x2], x2, b[y1], y1);
+            const uint32_t v1 = VV3[b[y1]], r1 = tb(rk, x1), c1 = tb(cn, x1);
+            hit |= ((r1 & v1) | (c1 & v1) << 1 | (c1 & VV3[b[y2]]) << 2 | (uint32_t(tb(cn, x2)) & v1) << 3) << (4 * d);
+        }
+        while (hit) {
+            const int k = __builtin_ctz(hit), d = k >> 2, od = d ^ 1;
+            hit &= hit - 1;
+            switch (k & 3) {
+            case 0: emit(!add, b[f1[d]], f1[d], b[f1[od]], f1[od]); break;
+            case 1: emit(add, b[f1[d]], f1[d], b[f1[od]], f1[od]); break;
+            case 2: emit(!add, b[f1[d]], f1[d], b[f2[od]], f2[od]); break;
+            default: emit(!add, b[f2[d]], f2[d], b[f1[od]], f1[od]); break;
+            }
         }
         if (LEGOWN3[s] & hz)
             for (int j = 0; j < legN3[s]; ++j) {
@@ -551,22 +568,22 @@ int gen_move_bb(const Piece* b0, const BBIn& in, Move m, uint32_t* out, Piece* a
     g.ad = in.role[ADVISOR]; g.so = in.role[SOLDIER]; g.kg = in.role[KING]; g.red = in.color[RED]; g.blk = in.color[BLACK]; g.dk = in.dark;
     int f1[4], f2[4];
     g.scan(from, f1, f2);
-    g.outgoing(pc, from, false, f1, f2);
-    if (type_of(pc) != KING) g.incoming(from, pc, false, 0, f1, f2);
+    g.outgoing(pc, from, false);
+    if (type_of(pc) != KING) g.incoming(from, pc, false, 0);
     g.discovered(from, false, f1, f2);
     g.clear(from, pc);
     lb[from] = NO_PIECE;
     g.scan(to, f1, f2);
     if (cap) {
-        g.outgoing(cap, to, false, f1, f2);
-        g.incoming(to, cap, false, type_of(np) == KING ? Piece(0) : np, f1, f2);
+        g.outgoing(cap, to, false);
+        g.incoming(to, cap, false, type_of(np) == KING ? Piece(0) : np);
         g.clear(to, cap);
         lb[to] = np;
         g.set(to, np);
-        g.outgoing(np, to, true, f1, f2);
+        g.outgoing(np, to, true);
     } else {
-        g.outgoing(np, to, true, f1, f2);
-        if (type_of(np) != KING) g.incoming(to, np, true, 0, f1, f2);
+        g.outgoing(np, to, true);
+        if (type_of(np) != KING) g.incoming(to, np, true, 0);
         g.discovered(to, true, f1, f2);
         lb[to] = np;
         g.set(to, np);
