@@ -398,8 +398,10 @@ struct Worker {
     void report_line(int depth, int multiPv, int seldepth, Value v, const std::vector<Move>& line, Bound bound);
 };
 
+// Every worker checks the limits, not only the main one: when the machine is oversubscribed (several games at
+// once), the main thread may not run again until long after the deadline while the helpers keep searching.
 void Worker::check_time() {
-    if (id != 0 || (++calls & 1023) != 0) return;
+    if ((++calls & 1023) != 0) return;
     if (G.timed && !G.pondering.load(std::memory_order_relaxed) && elapsed() >= G.maximumMs) G.stop = true;
     if (G.nodeLimit && total_nodes() >= uint64_t(G.nodeLimit)) G.stop = true;
 }
@@ -783,7 +785,7 @@ Value Worker::qsearch(Value alpha, Value beta, int ply, int qply) {
     }
     const Color us = p.stm;
     bool ttHit = false;
-    TTEntry* tte = nullptr;
+    TTSlot* tte = nullptr;
     TTEntry ttd{};
     if (P_QsTT) {
         tte = TT.probe(p.key, ttHit, ttd);
@@ -882,7 +884,7 @@ Value Worker::search(Value alpha, Value beta, int depth, int ply, bool pvNode, b
 
     bool ttHit;
     TTEntry ttd{};
-    TTEntry* tte = TT.probe(p.key, ttHit, ttd);
+    TTSlot* tte = TT.probe(p.key, ttHit, ttd);
     const Value ttValue = ttHit ? value_from_tt(ttd.value, ply, p.noCapture) : VALUE_NONE;
     const Bound ttBound = ttHit ? Bound(ttd.genBound & 3) : BOUND_NONE;
     Move ttMove = ttHit ? Move(ttd.move) : MOVE_NONE;
@@ -1467,6 +1469,7 @@ SearchResult Searcher::go(const Position& root, const Limits& limits, const std:
     for (auto& w : workers) {
         w->pos = root;
         w->nodes = 0;
+        w->calls = 0;
         w->chanceLayers = 0;
         w->maxLayers = P_MaxChanceLayers;
         w->info = nullptr;

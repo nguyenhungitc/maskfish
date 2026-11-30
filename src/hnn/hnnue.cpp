@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
 namespace jq::hnn {
@@ -141,10 +142,16 @@ struct FinnyEntry {
 };
 // Refresh of perspective p from the per-thread cache entry of its (bucket, mirror): only the difference between
 // the cached and the new sorted feature lists is applied.
+// The cache is a plain thread_local array, not a heap block owned by a thread_local pointer: the search starts and
+// joins its helper threads at every go, and an array with a trivial destructor needs neither an allocation nor an
+// exit callback per thread (the MinGW / UCRT thread-exit path is not robust under that churn).
+struct FinnyCache {
+    FinnyEntry tab[2 * 6 * 2];
+};
+static_assert(std::is_trivially_destructible_v<FinnyCache>, "FinnyCache: no thread-exit callback");
 void finny_refresh(int p, int kb, int mir, uint16_t* f, int n, int16_t* out, int32_t* pout) {
-    static thread_local std::unique_ptr<FinnyEntry[]> tab;
-    if (!tab) tab.reset(new FinnyEntry[2 * 6 * 2]);
-    FinnyEntry* e = &tab[(p * 6 + kb) * 2 + mir];
+    static thread_local FinnyCache cache;
+    FinnyEntry* e = &cache.tab[(p * 6 + kb) * 2 + mir];
     const unsigned gen = g_gen.load(std::memory_order_relaxed);
     if (e->gen != gen) { e->n = -1; e->gen = gen; }
     std::sort(f, f + n);
