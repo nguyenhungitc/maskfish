@@ -31,9 +31,14 @@
 // (bucket = min((pieces - 1) / 4, 7) + 8 if any face-down piece), W -> 16 -> [sqr, crelu] -> 32 -> 1 + skip,
 // nn = (psqt + positional) / 16, then the post-processing with material = sum urn * value + face-up
 // R N B A C on the board * value (no min with the revealed count) and the 80-ply damping.
+// Threat features (optional, threats.h): one int8 row of Wt lanes per active attack of the position, added into the
+// first Wt lanes of the accumulator (no PSQT). A move's attack changes are generated from the bitboards before it
+// (make_delta) and applied with the move's piece-square changes (update); a refresh adds all active rows.
 //
 // File "JQHNNUE1": 8-byte magic, <8I version(1) W nfeat kbScheme npsqt(16) nstacks(16) l1(16) l2(32),
-// then int16 ftB[W], int16 ftW[nfeat][W], int32 psqt[nfeat][16], then 16 stacks exactly as JQSNNUE1.
+// then int16 ftB[W], int16 ftW[nfeat][W], int32 psqt[nfeat][16], then 16 stacks exactly as JQSNNUE1; then, for a
+// net with threat features, the trailer "JQT1THR1", <4I dims (thr::DIMS) Wt 0 0, int8 rows[dims][Wt] (Wt a multiple
+// of 32 up to W).
 #pragma once
 #include "position.h"
 #include "threats.h"
@@ -52,14 +57,10 @@ struct Meta {
     int8_t kb[2] = {0, 0}, mirror[2] = {0, 0};
 };
 
-constexpr int MAX_TW = 256;  // threat width up to which the threat part is kept separately (t)
-
 struct alignas(64) Acc {
-    int16_t v[2][MAX_W];
+    int16_t v[2][MAX_W];  // threat rows included (lanes [0, Wt))
     int32_t ps[2][NPSQT];
     Meta m;
-    // Threat rows are folded into v[side] during refresh/update; keeping the accumulator layout unchanged lets the
-    // search stack use the same storage for small and JQT1 networks.
 };
 
 // Feature changes of one move (computed by make_delta from the position before the move).
@@ -71,27 +72,17 @@ struct Delta {
     int8_t nFull[2] = {0, 0};
     uint16_t full[2][64];          // refP[p]: all features of p after the move
     Meta m;
-    // JQT1 threat feature changes. The raw tuples are generated from the pre-move board and move;
-    // the active feature indices are resolved per perspective during the incremental update.
-    Move mv = 0;
-    int16_t nThr = -1;
-    Piece snap[NUM_SQ];
+    // Threat features (a net that has them): the move's attack changes (raw tuples, threats.h), resolved to feature
+    // indices per perspective by update(); after = the board after the move, for a perspective that is refreshed.
+    int16_t nThr = 0;
+    Piece after[NUM_SQ];
     uint32_t thr[thr::MAX_DIRTY];
 };
 
-// Threat features: on = 0 off (baseline behaviour), 1 on; init = 0 zero weights, 1 random int8 in [-amp, amp].
-// width: threat rows feed accumulator lanes [0, width) only (0 = all W lanes); multiple of 128.
-void set_threats(int on, int init, int amp, uint64_t seed, int width = 0);
-bool threats_on();
-int threat_width();  // threat row width Wt (0 when off)
-bool tacc();         // retained API; this build folds threat rows into Acc::v
-// Compatibility hook for search builds that keep a separate threat side table.
-void bind_acc_stack(const Acc* first, std::size_t stride, int n);
-// Full recompute without the Finny cache (verification).
+bool threats_on();   // the loaded net has threat features
+int threat_width();  // their row width Wt (0 without them)
+// Full computation without the per-thread cache (tests).
 void refresh_nocache(const Position& pos, Acc& acc);
-// Statistics (JQ_THR_STATS builds): makes, updates, tuples generated, rows applied.
-struct ThrStats { uint64_t makes, gens, tuples, rows, refreshes; };
-ThrStats thr_stats();
 
 bool is_hnn_file(const std::string& path);
 bool load(const std::string& path, std::string* error);  // raw .hnn or a JQHNNL01/JQHNNZ01 compressed net

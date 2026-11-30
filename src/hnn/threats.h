@@ -78,13 +78,11 @@ inline int index_of_ref(uint32_t raw, int p, int m) {
     return int(e & 0x1FFFFu) + __builtin_popcount((e >> 17) & ((1u << vr) - 1));
 }
 
-// Raw tuple changes of move m on board b (position before the move); the board copy `after` receives the board after
-// the move. A face-down mover must carry its reveal type in m.
-int gen_move(const Piece* b, Move m, uint32_t* out, Piece* after);
-int gen_move_ref(const Piece* b, Move m, uint32_t* out, Piece* after);  // simple reference generator (tests)
-// Fast generator (bitboard input): same tuple multiset as gen_move, but occupancy / role / colour / face-down
-// sets come from the caller (Position keeps them incrementally) instead of being rebuilt from the board bytes; incoming
-// attackers are collected as one bitboard; `after` may be nullptr (board after the move not needed).
+// Raw tuple changes of move m on board b (the position before the move); `after` receives the board after the move.
+// A face-down mover must carry its reveal type in m. The simple reference generator (tests).
+int gen_move_ref(const Piece* b, Move m, uint32_t* out, Piece* after);
+// The engine's generator: the same tuple multiset as gen_move_ref, from the bitboards Position keeps (occupancy, roles,
+// colours, face-down pieces); incoming attackers are collected as one bitboard; `after` may be nullptr.
 struct BBIn {
     Bitboard occ, dark;
     const Bitboard* role;   // role[t]: pieces moving as t (face-down: darkRole of the square), t = 0..8

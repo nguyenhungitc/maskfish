@@ -223,10 +223,10 @@ other settings), and checks:
   useful on a sanitizer build with `-DJQ_VERIFY_LEGAL` (the CI's), which checks
   the legality and check of every move against a full test;
 - the threat features (`build/maskfish_threattest NET GAMES SEED`, with the
-  threat test network): along random games, the three generators of a move's
-  feature changes agree, the active features before a move changed by it are
-  those after it, and the accumulator updated move by move equals a full
-  computation;
+  threat test network): along random games, the engine's generator of a
+  move's feature changes agrees with the reference one, the active features
+  before a move changed by it are those after it, and the accumulator updated
+  move by move equals a full computation;
 - the network evaluator against reference values, which network the engine
   loads (`EvalFile`, else the embedded one, else an error:
   `tests/evalfile_smoke.py`), pondering, the referee's

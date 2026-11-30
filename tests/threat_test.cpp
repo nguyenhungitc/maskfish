@@ -18,8 +18,8 @@
 
 // Test of the threat input features (src/hnn/threats.*) and of the incremental update of a net that has them, along
 // random games with random reveals, from the start position:
-//  - the three generators of a move's tuple changes (gen_move_bb, gen_move, gen_move_ref) give the same multiset,
-//    within thr::MAX_DIRTY, and the board after the move they leave is the position's;
+//  - the engine's generator of a move's tuple changes (gen_move_bb) and the reference one (gen_move_ref) give the same
+//    multiset, within thr::MAX_DIRTY, and the board after the move they leave is the position's;
 //  - the active tuples before the move, changed by those of the move, are the active tuples after it (gen_all),
 //    within thr::MAX_ACTIVE;
 //  - the compact index table gives the full table's index (index_of, index_of_ref), both perspectives and mirrors;
@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
     uint64_t plies = 0, tuples = 0, kingRefreshes = 0, indexChecks = 0;
     int maxDirty = 0, maxActive = 0;
     constexpr int BIG = 4096;  // room beyond the engine's bounds, so that an overflow is seen, not written past
-    static uint32_t a1[BIG], a2[BIG], a3[BIG], before[BIG], after[BIG];
+    static uint32_t a1[BIG], a3[BIG], before[BIG], after[BIG];
     for (int g = 0; g < games && failures < 10; ++g) {
         Position p;
         p.set_fen(START_FEN);
@@ -105,16 +105,14 @@ int main(int argc, char** argv) {
             }
             // the generators
             const thr::BBIn in{p.occBB, p.darkBB, p.byRoleBB, p.byColorBB};
-            Piece b1[NUM_SQ], b2[NUM_SQ], b3[NUM_SQ];
+            Piece b1[NUM_SQ], b3[NUM_SQ];
             const int n1 = thr::gen_move_bb(p.board, in, m, a1, b1);
-            const int n2 = thr::gen_move(p.board, m, a2, b2);
             const int n3 = thr::gen_move_ref(p.board, m, a3, b3);
-            maxDirty = std::max({maxDirty, n1, n2, n3});
+            maxDirty = std::max({maxDirty, n1, n3});
             tuples += uint64_t(n1);
-            if (std::max({n1, n2, n3}) > thr::MAX_DIRTY) fail("more tuple changes than MAX_DIRTY", p);
-            const auto s1 = sorted(a1, n1);
-            if (s1 != sorted(a2, n2) || s1 != sorted(a3, n3)) fail("the generators differ on " + move_str(m), p);
-            if (std::memcmp(b1, b2, NUM_SQ) || std::memcmp(b1, b3, NUM_SQ)) fail("boards after " + move_str(m) + " differ", p);
+            if (std::max(n1, n3) > thr::MAX_DIRTY) fail("more tuple changes than MAX_DIRTY", p);
+            if (sorted(a1, n1) != sorted(a3, n3)) fail("the generators differ on " + move_str(m), p);
+            if (std::memcmp(b1, b3, NUM_SQ)) fail("boards after " + move_str(m) + " differ", p);
             const int nb = thr::gen_all(p.board, before);
             // the accumulator, incrementally
             hnn::Delta d;
