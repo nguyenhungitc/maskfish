@@ -230,7 +230,8 @@ string bad value <value> for option <name>`.
   the start for N = 1 to 3); `perftc N` expands the chance outcomes and prints
   the leaves and the expected mass.
 * `bench [DEPTH]` (default 7) searches a fixed set of positions and prints the
-  node count, the signature of the build (89,504 with the test network, see
+  node count, the signature of the build (89,504 with the test network, 114,795
+  with the test network with threat features, see
   [Contributing](#contributing)); `nnbench` times the network's evaluate,
   update and refresh.
 * `compiler` prints the compiler and the instruction set of the build (see
@@ -294,7 +295,7 @@ in it; at startup it runs the highest build the CPU supports (from memory,
 
 * Every build gives the same evaluations and the same bench signature (the
   network's arithmetic is integer). `tests/universal_smoke.py BIN` checks every
-  build the CPU runs: perft, the bench signature, the network evaluator, the
+  build the CPU runs: perft, the bench signatures, the network evaluator, the
   embedded network, and that the network next to the binary is found.
 * The network is embedded once, in the binary, which hands it to the build it
   starts through an inherited memfd (`MASKFISH_UNIVERSAL_NET_FD`).
@@ -469,10 +470,11 @@ Maskfish, e.g. with the local [fishtest](fishtest/README.md) or
 command and its records.
 
 `bash tools/check_all.sh` checks a clean clone: the engine's rules against the
-referee (`maskfish_difftest`), perft, the `bench` signature (89,504 nodes with
-the test network of `tests/testnet.py`), the network evaluator, pondering, the
+referee (`maskfish_difftest`), perft, the `bench` signatures (89,504 nodes with
+the test network of `tests/testnet.py`, 114,795 with its threat features), the
+network evaluator, the threat features (`maskfish_threattest`), pondering, the
 referee's library, the local board and the trainer. A change that is meant to
-keep the search as it is must keep the bench signature.
+keep the search as it is must keep the bench signatures.
 
 ## Terms of use
 

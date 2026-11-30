@@ -1,8 +1,9 @@
 # Builds the engine and the referee and checks them (tools/check_all.sh: the
 # network of refs/assets/net, the differential test of the engine against the
-# referee, perft, the bench signature with the test network, invalid input
+# referee, perft, the bench signatures with the test networks, invalid input
 # (tests/invalid_input.py), reproducible search (tests/reprosearch.py), the
-# network evaluator, which network is loaded (EvalFile, else the embedded one),
+# network evaluator, the threat features and their incremental update
+# (tests/threat_test.cpp), which network is loaded (EvalFile, else the embedded one),
 # pondering, the referee's library from Python, the local board);
 # the trainer on the CPU (tests/train_smoke.py: continuing from a net file, a
 # short training, the engine loads the result); a build with AddressSanitizer
@@ -10,9 +11,9 @@
 # (JQ_VERIFY_LEGAL: legality and check of every move against a full test; perft,
 # searches on one and two threads, random games with reveals and captures of
 # face-down pieces and searches along them, invalid input with fuzzing,
-# reproducible search, the network evaluator, pondering, the differential test); the universal binary on x86-64 and arm64 with the network
+# reproducible search, the network evaluator, the threat features, pondering, the differential test); the universal binary on x86-64 and arm64 with the network
 # embedded (tests/universal_smoke.py: every build the runner's CPU runs, perft 1
-# to 3, the bench signature, the bench with the embedded network the same in
+# to 3, the bench signatures (with threat features too), the bench with the embedded network the same in
 # every build, the network evaluator; tests/evalfile_smoke.py; invalid input and
 # reproducible search); and the Python code (byte
 # compilation, fishtest's pages).
@@ -89,7 +90,7 @@ jobs:
         run: |
           cmake -S . -B build -DMASKFISH_SANITIZE=ON -DMASKFISH_NATIVE=OFF \
             -DCMAKE_CXX_FLAGS="-march=x86-64-v3 -DJQ_VERIFY_LEGAL"
-          cmake --build build -j"$(nproc)" --target maskfish maskfish_difftest
+          cmake --build build -j"$(nproc)" --target maskfish maskfish_difftest maskfish_threattest
       # Not `bench`: its fourth position is a malformed FEN (17 red pieces) that
       # set_fen leaves half-parsed, and the search of it reads an empty history
       # (a known defect the bench signature rests on). The searches here start
@@ -124,6 +125,10 @@ jobs:
         run: python3 tests/reprosearch.py build/maskfish --evalfile "$PWD/nets/maskfish.nnue" --steps 12
       - name: Network evaluator
         run: python3 tests/hnn_smoke.py build/maskfish
+      - name: Threat features and their incremental update
+        run: |
+          python3 tests/testnet.py testnet-threats.hnn --threats
+          build/maskfish_threattest testnet-threats.hnn 200 "${{ github.run_number }}"
       - name: Pondering
         run: python3 tests/ponder_smoke.py build/maskfish "$PWD/nets/maskfish.nnue"
       - name: Differential test

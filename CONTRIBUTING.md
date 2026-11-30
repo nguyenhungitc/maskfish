@@ -208,8 +208,10 @@ other settings), and checks:
   referee's at every position of 1,000 seeded random games
   (`build/maskfish_difftest N SEED`);
 - perft 1 to 3 from the start position (44, 1,926 and 83,907);
-- the `bench` signature: 89,504 nodes with the test network of
-  `tests/testnet.py` (a fixed seeded net, independent of the published one);
+- the `bench` signatures: 89,504 nodes with the test network of
+  `tests/testnet.py` (a fixed seeded net, independent of the published one),
+  and 114,795 nodes with the same net plus threat features
+  (`tests/testnet.py --threats`);
 - invalid input (`tests/invalid_input.py`): positions, moves and option values
   the engine must refuse, odd arguments, and seeded fuzzing; the engine must
   refuse them, keep a sound position and never crash (run it on a sanitizer
@@ -220,6 +222,11 @@ other settings), and checks:
   reveals and captures of face-down pieces, short searches along them; most
   useful on a sanitizer build with `-DJQ_VERIFY_LEGAL` (the CI's), which checks
   the legality and check of every move against a full test;
+- the threat features (`build/maskfish_threattest NET GAMES SEED`, with the
+  threat test network): along random games, the three generators of a move's
+  feature changes agree, the active features before a move changed by it are
+  those after it, and the accumulator updated move by move equals a full
+  computation;
 - the network evaluator against reference values, which network the engine
   loads (`EvalFile`, else the embedded one, else an error:
   `tests/evalfile_smoke.py`), pondering, the referee's
@@ -233,10 +240,11 @@ python3 tests/testnet.py testnet.hnn
 printf 'setoption name EvalFile value %s\nbench\nquit\n' "$PWD/testnet.hnn" | build/maskfish
 ```
 
-A change to the search changes the signature; a change that is meant to keep
-the search as it is (a refactoring, a speedup) must keep it. A change of the
-signature on purpose updates `BENCH_NODES` in `tools/check_all.sh` and the
-numbers in the README and in this file.
+(`python3 tests/testnet.py testnet-threats.hnn --threats` for the second one.)
+A change to the search changes the signatures; a change that is meant to keep
+the search as it is (a refactoring, a speedup) must keep them. A change of a
+signature on purpose updates `BENCH_NODES` / `BENCH_NODES_THREATS` in
+`tools/check_all.sh` and the numbers in the README and in this file.
 
 Other useful checks when changing Jieqi-specific code:
 
@@ -257,6 +265,7 @@ Some files must stay in agreement:
 | The deals | `tools/jieqi/setup.py` | fixed seeds |
 | The statistics | `tools/match.py` (`summarize`) and `tools/sprt.py` | |
 | The network file | `src/hnn/hnnue.cpp` (loader), `train/train.py` (export), `train/hnn_file.py` | `tests/train_smoke.py`, `tests/hnn_smoke.py` |
+| The threat features | `src/hnn/threats.cpp` (the engine), `train/threats.py` (the trainer and `train/hnn_ref.py`): the same features in the same index order | `tests/train_smoke.py` (`hnn_ref.py` against the engine), `tests/hnn_smoke.py`, `tests/threat_test.cpp` |
 | The network messages | `src/uci.cpp` (`load_net`: `EvalFile loaded`, `EvalFile load failed`, `embedded network ... loaded`) and the tools that read them (`tools/match.py`, `tests/*_smoke.py`, `scripts/pipeline.sh`, `fishtest/`) | `tests/evalfile_smoke.py`, `tests/train_smoke.py` |
 
 ## AI-assisted contributions

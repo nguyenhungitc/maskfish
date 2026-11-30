@@ -6,8 +6,9 @@
 - `MASKFISH_UNIVERSAL_ARCH=list` lists the builds, and the build the binary starts by itself (`compiler`) is the
   one it marks as selected;
 - every build this CPU runs, forced with MASKFISH_UNIVERSAL_ARCH: perft 1 to 3 from the start (44, 1,926,
-  83,907), the bench signature with the test network (tests/testnet.py; BENCH_NODES of tools/check_all.sh) and
-  the network evaluator against its reference values (tests/hnn_smoke.py);
+  83,907), the bench signatures with the test network and with the test network with threat features
+  (tests/testnet.py [--threats]; BENCH_NODES and BENCH_NODES_THREATS of tools/check_all.sh) and the network
+  evaluator against its reference values (tests/hnn_smoke.py);
 - every build gets the network embedded in the binary (passed through a memfd), the same one, and its bench with
   that network gives the same nodes as every other build's;
 - a build started from memory finds the network next to the binary: a copy of the binary with the test network
@@ -45,7 +46,9 @@ def main():
     if len(sys.argv) != 2:
         sys.exit("usage: universal_smoke.py BIN")
     binary = str(Path(sys.argv[1]).resolve())
-    bench_nodes = re.search(r"^BENCH_NODES=(\d+)", (ROOT / "tools/check_all.sh").read_text(), re.M).group(1)
+    check_all = (ROOT / "tools/check_all.sh").read_text()
+    bench_nodes = re.search(r"^BENCH_NODES=(\d+)", check_all, re.M).group(1)
+    bench_threats = re.search(r"^BENCH_NODES_THREATS=(\d+)", check_all, re.M).group(1)
     env = dict(os.environ, MASKFISH_UNIVERSAL_ARCH="list")
     listing = subprocess.run([binary], capture_output=True, text=True, env=env, timeout=60).stdout
     print(listing, end="")
@@ -68,6 +71,9 @@ def main():
         testnet = Path(tmp) / "testnet.hnn"
         subprocess.run([sys.executable, str(ROOT / "tests/testnet.py"), str(testnet)], check=True,
                        capture_output=True)
+        thrnet = Path(tmp) / "testnet-threats.hnn"
+        subprocess.run([sys.executable, str(ROOT / "tests/testnet.py"), str(thrnet), "--threats"], check=True,
+                       capture_output=True)
         for name, ok in builds:
             if not ok:
                 print(f"{name:18s} skipped (this CPU does not run it)")
@@ -77,6 +83,8 @@ def main():
             got_build = build_of(out)
             perft = " ".join(re.findall(r"^perft \d (\d+)", out, re.M))
             nodes = re.search(r"^Nodes searched: (\d+)", out, re.M)
+            tout = run(binary, [f"setoption name EvalFile value {thrnet}", "bench"], arch=name)
+            tnodes = re.search(r"^Nodes searched: (\d+)", tout, re.M)
             env = dict(os.environ, MASKFISH_UNIVERSAL_ARCH=name)
             smoke = subprocess.run([sys.executable, str(ROOT / "tests/hnn_smoke.py"), binary], capture_output=True,
                                    text=True, env=env, timeout=600)
@@ -88,11 +96,12 @@ def main():
                 net = f"{m.group(1)[:8]}, bench {b and b.group(1)}" if m else "NOT loaded"
                 embedded_bench.add(net)
             line = (f"{name:18s} build {got_build}, perft {perft}, "
-                    f"bench {nodes and nodes.group(1)}, hnn_smoke {'pass' if smoke.returncode == 0 else 'FAIL'}, "
+                    f"bench {nodes and nodes.group(1)} (threats {tnodes and tnodes.group(1)}), hnn_smoke {'pass' if smoke.returncode == 0 else 'FAIL'}, "
                     f"embedded network {net}")
             print(line)
             if got_build != name or perft != "44 1926 83907" or not nodes or \
-                    nodes.group(1) != bench_nodes or smoke.returncode != 0 or net == "NOT loaded":
+                    nodes.group(1) != bench_nodes or not tnodes or tnodes.group(1) != bench_threats or \
+                    smoke.returncode != 0 or net == "NOT loaded":
                 failures.append(line + (" " + smoke.stdout.strip() if smoke.returncode else ""))
 
         # The network next to the binary, found by the build the binary starts (from memory)

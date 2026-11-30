@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The check of a clean clone: fetch the network (scripts/net.sh), build the engine and the referee, test the
-# engine's rules against the referee, and check perft, the bench signature, invalid input, reproducible search,
-# random games, the network evaluator, which network the engine loads (EvalFile, the embedded one), pondering,
-# the referee's library, the local board and the trainer.
+# engine's rules against the referee, and check perft, the bench signatures, invalid input, reproducible search,
+# random games, the network evaluator, the threat features and their incremental update, which network the engine
+# loads (EvalFile, the embedded one), pondering, the referee's library, the local board and the trainer.
 # Run it from anywhere; it works on the repository it is in.
 #
 #   bash tools/check_all.sh
@@ -16,6 +16,7 @@
 #   CMAKE_OPTIONS=... more options of the build, e.g. CMAKE_OPTIONS=-DMASKFISH_PEXT=ON to check the PEXT build
 #                     (the same signature: use a BUILD directory of its own)
 #   DIFFTEST_GAMES=1000 DIFFTEST_SEED=1   the differential test of the engine against the referee
+#   THREAT_GAMES=500  random games of the threat features' test (build/maskfish_threattest)
 #   PLAY_PORT=8791    the port of the local board's smoke test (tests/play_smoke.py)
 #   UNIVERSAL=1       also build the universal binary (BUILD/universal-bin, -DMASKFISH_UNIVERSAL=ON) and check every
 #                     build of it this CPU runs (tests/universal_smoke.py); off by default (it builds the engine
@@ -37,7 +38,9 @@ DIFFTEST_GAMES=${DIFFTEST_GAMES:-1000}
 DIFFTEST_SEED=${DIFFTEST_SEED:-1}
 NET="$ROOT/nets/maskfish.nnue"
 TESTNET="$BUILD/testnet.hnn"
+TESTNET_THREATS="$BUILD/testnet-threats.hnn"
 BENCH_NODES=89504  # bench at its default depth with the test network (tests/testnet.py), on any CPU
+BENCH_NODES_THREATS=114795  # the same with the test network with threat features (tests/testnet.py --threats)
 LOG="$BUILD/logs"
 if [ -z "${PYTHON:-}" ]; then
     if [ -x "$ROOT/.venv/bin/python" ]; then PYTHON="$ROOT/.venv/bin/python"; else PYTHON=python3; fi
@@ -60,7 +63,7 @@ step() {  # step NAME COMMAND...: run, keep the output in $LOG/NAME.log, record 
 
 build() {  # the engine, the differential test and the referee's shared library (BUILD/lib)
     run cmake -S . -B "$BUILD" -DCMAKE_BUILD_TYPE=Release ${CMAKE_OPTIONS:-} &&
-    run cmake --build "$BUILD" -j "$JOBS" --target maskfish maskfish_difftest jieqi_rules jqnz_tool
+    run cmake --build "$BUILD" -j "$JOBS" --target maskfish maskfish_difftest maskfish_threattest jieqi_rules jqnz_tool
 }
 difftest() { run "$BUILD/maskfish_difftest" "$DIFFTEST_GAMES" "$DIFFTEST_SEED"; }
 perft() {
@@ -70,17 +73,27 @@ perft() {
     echo "$out" | grep -q '^perft 1 44 ' && echo "$out" | grep -q '^perft 2 1926 ' && echo "$out" | grep -q '^perft 3 83907 '
 }
 network() { run sh scripts/net.sh --require && echo "net sha256 $(sha256sum "$NET" | cut -d' ' -f1)"; }
-bench() {  # the signature with the test network, then the bench with the published network
+bench() {  # the signatures with the test networks (without and with threat features), then the published network
     local out
     python3 tests/testnet.py "$TESTNET" || return 1
     out=$(printf 'setoption name EvalFile value %s\nbench\nquit\n' "$TESTNET" | run "$BUILD/maskfish") || return 1
     echo "$out"
     echo "$out" | grep -qx "Nodes searched: $BENCH_NODES" || { echo "the signature is not $BENCH_NODES"; return 1; }
+    python3 tests/testnet.py "$TESTNET_THREATS" --threats || return 1
+    out=$(printf 'setoption name EvalFile value %s\nbench\nquit\n' "$TESTNET_THREATS" | run "$BUILD/maskfish") || return 1
+    echo "with threat features: $(echo "$out" | grep -E 'Nodes searched')"
+    echo "$out" | grep -qx "Nodes searched: $BENCH_NODES_THREATS" ||
+        { echo "the signature with threat features is not $BENCH_NODES_THREATS"; return 1; }
     out=$(printf 'setoption name EvalFile value %s\nbench\nquit\n' "$NET" | run "$BUILD/maskfish") || return 1
     echo "with nets/maskfish.nnue: $(echo "$out" | grep -E 'EvalFile|Nodes searched' | tr '\n' ' ')"
     echo "$out" | grep -q "EvalFile loaded" && echo "$out" | grep -q "Nodes searched"
 }
 hnn_smoke() { run python3 tests/hnn_smoke.py "$BUILD/maskfish"; }  # the network evaluator (src/hnn/)
+# threat features: the generators, the active sets, the index tables and the incremental update (random games)
+threat_test() {
+    python3 tests/testnet.py "$TESTNET_THREATS" --threats > /dev/null || return 1
+    run "$BUILD/maskfish_threattest" "$TESTNET_THREATS" "${THREAT_GAMES:-500}" 1
+}
 # refused positions, moves and option values; fuzzing; the engine survives them
 invalid_input() { run python3 tests/invalid_input.py "$BUILD/maskfish"; }
 # random games with reveals and captures of face-down pieces, searched along the way
@@ -121,6 +134,7 @@ step invalid-input       invalid_input
 step reprosearch         reprosearch
 step random-games        random_games
 step hnn-smoke           hnn_smoke
+step threat-test         threat_test
 step evalfile-smoke      evalfile_smoke
 step ponder-smoke        ponder_smoke
 step referee-smoke       referee_smoke
