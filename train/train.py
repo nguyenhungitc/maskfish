@@ -11,7 +11,12 @@ on the data (--k to fix it). The teacher is optional (--wt 0): an HNN net with t
 .nnue, decoded with tools/hnn/jqnz_tool), evaluated exactly as the engine does (hnn_ref.py).
 
 The next net of a published one: --init NET (the .nnue or .hnn file) starts from its weights exactly, with its own
-width, king-bucket scheme and head (hnn_file.py); scripts/pipeline.sh does this for the first generation.
+width, king-bucket scheme, head and threat features (hnn_file.py); scripts/pipeline.sh does this for the first
+generation.
+
+Threat features (threats.py, the JQT1THR1 trailer): one int8 row of Wt lanes per active attack (attacker and victim
+pieces and squares), added into the first Wt lanes of the accumulator. A net of a file that has them trains them; --threats
+WT adds them, as zero rows (the net starts as it was), to a net without them (--init, or a new net).
 
   python3 train/train.py data/gen0*.bin --val-file data/val0.bin --init nets/maskfish.nnue --wt 0 --ws 0.7 --wr 0.3 \
       --epochs 10 --out runs/gen1
@@ -62,6 +67,7 @@ def flip_records(b, mask):
 import hnn_ref as HR  # noqa: E402  (the engine's integer inference, for an HNN teacher)
 import torch.nn.functional as F  # noqa: E402
 import hnn_file as HF  # noqa: E402  (net files -> float weights, for --init NET)
+import threats as TH  # noqa: E402  (threat input features)
 
 NPSQT, NST = 16, 16
 PF = HR.PIECE_FEATS
@@ -140,9 +146,10 @@ class HFeaturizer:
 
 
 class HNN(nn.Module):
-    def __init__(self, width, scheme, factor=False, l1=16, l2=32, sq2=False):
+    def __init__(self, width, scheme, factor=False, l1=16, l2=32, sq2=False, thr=0):
         super().__init__()
         assert l1 in (16, 32) and l2 in (32, 64)
+        assert thr == 0 or (thr % 32 == 0 and thr <= width), "--threats: a multiple of 32 up to the width"
         self.L1, self.L2, self.sq2 = l1, l2, bool(sq2)
         self.L2IN = (2 * (l1 - 1) + 31) // 32 * 32
         assert width % 128 == 0 and 128 <= width <= 1024
@@ -163,6 +170,8 @@ class HNN(nn.Module):
         self.l2b = nn.Parameter(torch.zeros(NST, l2))
         self.ow = nn.Parameter(torch.empty(NST, l2 * (2 if sq2 else 1)))
         self.ob = nn.Parameter(torch.zeros(NST))
+        self.Wt = thr
+        self.thr = nn.Parameter(torch.zeros(TH.DIMS, thr)) if thr else None   # threat rows (lanes [0, Wt))
         with torch.no_grad():
             self.ft.uniform_(-0.05, 0.05)
             self.ft[:, width:] = 0
@@ -179,8 +188,8 @@ class HNN(nn.Module):
 
     @staticmethod
     def from_state(sd):
-        meta = sd["meta"].tolist() + [16, 32, 0][len(sd["meta"]) - 3:]
-        m = HNN(int(meta[0]), int(meta[1]), bool(meta[2]), int(meta[3]), int(meta[4]), bool(meta[5]))
+        meta = sd["meta"].tolist() + [16, 32, 0, 0][len(sd["meta"]) - 3:]
+        m = HNN(int(meta[0]), int(meta[1]), bool(meta[2]), int(meta[3]), int(meta[4]), bool(meta[5]), int(meta[6]))
         m.load_state_dict({k: v for k, v in sd.items() if k != "meta"})
         return m
 
@@ -190,18 +199,28 @@ class HNN(nn.Module):
         give the same file (hnn_file.py), so training continues exactly from that net."""
         magic = open(path, "rb").read(8)
         d = HF.read(jqnz_decode(path) if magic in JQNZ_MAGICS else path)
-        m = HNN(d["W"], d["scheme"], False, d["L1"], d["L2"], d["sq2"])
+        thr = d["thr_w"]
+        m = HNN(d["W"], d["scheme"], False, d["L1"], d["L2"], d["sq2"], 0 if thr is None else thr.shape[1])
         f32 = lambda a: torch.from_numpy(np.asarray(a, np.float32))
         with torch.no_grad():
             m.ft.copy_(f32(d["ft"]))
             m.ft_bias.copy_(f32(d["ft_bias"]))
             for k in ("l1w", "l1b", "l2w", "l2b", "ow", "ob"):
                 getattr(m, k).copy_(f32(d[k]))
+            if thr is not None:
+                m.thr.copy_(f32(thr))
         return m
+
+    def add_threats(self, wt):
+        """Threat rows of width wt, all zero: the net evaluates as before."""
+        assert self.thr is None and wt % 32 == 0 and 0 < wt <= self.W, "--threats: a multiple of 32 up to the width"
+        self.Wt = wt
+        self.thr = nn.Parameter(torch.zeros(TH.DIMS, wt, device=self.ft.device))
 
     def state(self):
         sd = {k: v.detach().cpu() for k, v in self.state_dict().items()}
-        sd["meta"] = torch.tensor([self.W, self.scheme, int(self.factor)] + ([] if self.std_head() else [self.L1, self.L2, int(self.sq2)]))
+        tail = [] if self.std_head() and not self.Wt else [self.L1, self.L2, int(self.sq2)] + ([self.Wt] if self.Wt else [])
+        sd["meta"] = torch.tensor([self.W, self.scheme, int(self.factor)] + tail)
         return sd
 
     def std_head(self):
@@ -212,7 +231,8 @@ class HNN(nn.Module):
             return self.ft
         return self.ft[:self.nfeat] + self.ft[self.nfeat:][self.vmap.clamp(min=0)] * (self.vmap >= 0)[:, None]
 
-    def forward(self, feats, bucket, post):
+    def forward(self, feats, bucket, post, tfeats=None):
+        """tfeats: the (flat, offsets) of ThreatFeaturizer for the same records (a net with threat features)."""
         B = len(feats)
         q = self.qat
         ft = self.folded_ft()
@@ -221,6 +241,10 @@ class HNN(nn.Module):
         a = bag(ft, feats.view(B * 2, -1)).view(B, 2, -1)
         bias = ste_round(self.ft_bias, 127.0) if q else self.ft_bias
         acc, ps = a[..., :self.W] + bias, a[..., self.W:]
+        if self.Wt:
+            thr = ste_round(self.thr, 127.0) if q else self.thr
+            t = F.embedding_bag(tfeats[0], thr, tfeats[1], mode="sum").view(B, 2, self.Wt)
+            acc = torch.cat([acc[..., :self.Wt] + t, acc[..., self.Wt:]], 2)
         l1w, l1b, l2w, l2b, ow, ob = self.l1w, self.l1b, self.l2w, self.l2b, self.ow, self.ob
         if q:
             l1w, l2w = ste_round(l1w, 64.0), ste_round(l2w, 64.0)
@@ -253,6 +277,8 @@ class HNN(nn.Module):
         self.l1w.clamp_(-127 / 64, 127 / 64)
         self.l2w.clamp_(-127 / 64, 127 / 64)
         self.ow.clamp_(-127 * 127 / 16, 127 * 127 / 16)
+        if self.Wt:
+            self.thr.clamp_(-1.0, 1.0)
 
     @torch.no_grad()
     def export(self, path):
@@ -280,6 +306,9 @@ class HNN(nn.Module):
                 f.write(q(l2[s], 64, -127, 127, np.int8).reshape(L2, L2IN // 4, 4).transpose(1, 0, 2).tobytes())
                 f.write(q(self.ob[s:s + 1], 16, -2**31, 2**31 - 1, "<i4").tobytes())
                 f.write(q(self.ow[s], 16 / 127, -127, 127, np.int8).tobytes())
+            if self.Wt:  # the threat trailer (src/hnn/hnnue.cpp): magic, <4I dims Wt 0 0, int8 rows dims x Wt
+                f.write(TH.MAGIC + struct.pack("<4I", TH.DIMS, self.Wt, 0, 0))
+                f.write(q(self.thr, 127, -127, 127, np.int8).tobytes())
 
 
 def split_path(p):
@@ -402,6 +431,8 @@ def main():
     ap.add_argument("--l1", type=int, default=16, help="head L1 outputs (16|32), only without --init")
     ap.add_argument("--l2", type=int, default=32, help="head L2 outputs (32|64), only without --init")
     ap.add_argument("--sq2", action="store_true", help="squared clipped ReLU after L2 (only without --init)")
+    ap.add_argument("--threats", type=int, default=0, help="threat features of this width (a multiple of 32 up to the "
+                    "width; zero rows at the start) for a net without them; a net of --init that has them keeps its own")
     ap.add_argument("--wt", type=float, default=0.6)
     ap.add_argument("--ws", type=float, default=0.3)
     ap.add_argument("--wr", type=float, default=0.1)
@@ -525,17 +556,25 @@ def main():
         del raw
         host = train  # host copy freed (K already fitted above)
         print(f"records uploaded to the GPU ({time.time()-t0:.0f}s)", flush=True)
-    net = HNN(args.width, args.kb_scheme, args.factor, args.l1, args.l2, args.sq2).to(dev)
     if args.init:
         if open(args.init, "rb").read(8) in JQNZ_MAGICS + (HNN_MAGIC,):
             net = HNN.from_net(args.init).to(dev)
-            print(f"init from the net {args.init} (W {net.W}, scheme {net.scheme}, head L1 {net.L1} L2 {net.L2})", flush=True)
+            print(f"init from the net {args.init} (W {net.W}, scheme {net.scheme}, head L1 {net.L1} L2 {net.L2}, "
+                  f"threats {net.Wt})", flush=True)
         else:
             net = HNN.from_state(torch.load(args.init, map_location="cpu")).to(dev)
-    print(f"head L1 {net.L1} L2 {net.L2} sq2 {net.sq2} (L2 input {net.L2IN})", flush=True)
+        if args.threats and net.Wt and args.threats != net.Wt:
+            raise SystemExit(f"--threats {args.threats}: the net of --init has threat features of width {net.Wt}")
+        if args.threats and not net.Wt:
+            net.add_threats(args.threats)
+            print(f"threat features of width {args.threats} added (zero rows)", flush=True)
+    else:
+        net = HNN(args.width, args.kb_scheme, args.factor, args.l1, args.l2, args.sq2, args.threats).to(dev)
+    print(f"head L1 {net.L1} L2 {net.L2} sq2 {net.sq2} (L2 input {net.L2IN}), threats {net.Wt}", flush=True)
     hfeat = HFeaturizer(dev, net.scheme)   # the net's own scheme (that of --init, else --kb-scheme)
+    tfeat = TH.ThreatFeaturizer(dev, net.scheme) if net.Wt else None
     if args.wd > 0:
-        decay = [net.ft, net.l1w, net.l2w, net.ow]
+        decay = [net.ft, net.l1w, net.l2w, net.ow] + ([net.thr] if net.Wt else [])
         rest = [p for p in net.parameters() if all(p is not q for q in decay)]
         opt = torch.optim.AdamW([dict(params=decay, weight_decay=args.wd), dict(params=rest, weight_decay=0.0)], lr=args.lr)
     else:
@@ -560,7 +599,7 @@ def main():
     def loss_of(b, tv):
         _, _, _, score, result, _ = T.fields(b)
         hf, bu, po = hfeat(b)
-        y = net(hf, bu, po)
+        y = net(hf, bu, po, tfeat(b) if tfeat else None)
         target = (W[0] * torch.sigmoid(tv / K) + W[1] * torch.sigmoid(score.float() / K)
                   + W[2] * (result.float() + 1) / 2)
         return ((torch.sigmoid(y / K) - target) ** 2).mean(), y

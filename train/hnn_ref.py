@@ -1,9 +1,9 @@
 """Exact numpy re-implementation of the engine's integer inference for HNN small nets (src/hnn/hnnue.cpp, JQHNNUE1 files):
 king-bucketed piece-square + urn threshold inputs, the pairwise FT product and the 16 layer stacks (hnnue.h).
-Bit-identical to the engine, for version-1 nets (the standard head L1 16, L2 32). train.py takes such a net as its
-teacher (--teacher).
+Bit-identical to the engine, for version-1 nets (the standard head L1 16, L2 32), with or without the threat features
+of a JQT1THR1 trailer (threats.py). train.py takes such a net as its teacher (--teacher).
 
-  net = Net(path); d = features(records, net.scheme); acc, ps = accumulate(net, d['feats'])
+  net = Net(path); d = features(records, net.scheme); acc, ps = accumulate(net, d['feats'], d['board'], d['mirror'])
   x = ft_out(acc, d['stm']); pos, _ = heads(net, x, d['bucket'])
   value = runtime(d, psqt_term(ps, d['stm'], d['bucket']) + pos)
   psqt, positional, value = evaluate(net, records)   # the same in one call
@@ -12,6 +12,8 @@ import struct
 
 import numpy as np
 import torch
+
+import threats as TH
 
 MAGIC = b"JQHNNUE1"
 NPSQT = 16
@@ -67,6 +69,15 @@ class Net:
             l2w.append(np.frombuffer(b, np.int8, 1024, o).reshape(8, 32, 4).transpose(1, 0, 2).reshape(32, 32)); o += 1024
             fb.append(np.frombuffer(b, "<i4", 1, o)[0]); o += 4
             fw.append(np.frombuffer(b, np.int8, 32, o)); o += 32
+        self.thrWt, self.thrW = 0, None
+        if o < len(b):  # the threat trailer: magic, <4I dims Wt 0 0, int8 rows dims x Wt
+            assert b[o:o + 8] == TH.MAGIC, "HNN file size"
+            dims, wt, z0, z1 = struct.unpack_from("<4I", b, o + 8)
+            assert dims == TH.DIMS and wt and wt % 32 == 0 and wt <= w and not z0 and not z1, "bad threat trailer header"
+            o += 24
+            self.thrWt = wt
+            self.thrW = np.frombuffer(b, np.int8, dims * wt, o).reshape(dims, wt); o += dims * wt
+            self.thrW_t = torch.from_numpy(self.thrW.astype(np.float32))
         assert o == len(b), "HNN file size"
         self.l1b, self.l1w, self.l2b, self.l2w = np.stack(l1b), np.stack(l1w), np.stack(l2b), np.stack(l2w)
         self.fb, self.fw = np.array(fb), np.stack(fw)
@@ -95,10 +106,12 @@ def features(a, scheme):
     order = np.argsort(~occ, axis=1, kind="stable")[:, :36]
     t_o, c_o = np.take_along_axis(typ, order, 1), np.take_along_axis(col, order, 1)
     feats = np.full((N, 2, NCOL), -1, np.int64)
+    mirror = np.zeros((N, 2), np.int64)
     for p in range(2):
         ko = orient(p, ks[:, p])
         ki = (ko // 9) * 3 + ko % 9 - 3
         kb, mir = kbt[ki], mirt[ki]
+        mirror[:, p] = mir
         o = orient(p, order)
         o = np.where(mir[:, None] == 1, (o // 9) * 9 + 8 - o % 9, o)
         f = kb[:, None] * PIECE_FEATS + (np.where(c_o == p, 0, 8) + t_o - 1) * 90 + o
@@ -111,19 +124,39 @@ def features(a, scheme):
                     k += 1
     bucket = np.minimum((pieces - 1) // 4, 7) + np.where(darkTotal > 0, 8, 0)
     mat = (urn * PIECE_VAL).sum((1, 2)) + (up[:, :, :5] * PIECE_VAL[:5]).sum((1, 2))
-    return dict(feats=feats, stm=stm, urn=urn, up=up, nocap=nocap, bucket=bucket, pieces=pieces, darkTotal=darkTotal,
+    return dict(feats=feats, mirror=mirror, board=board, stm=stm, urn=urn, up=up, nocap=nocap, bucket=bucket, pieces=pieces, darkTotal=darkTotal,
                 material=mat, result=a[:, 105].view(np.int8).astype(np.int64),
                 score=a[:, 103:105].copy().view("<i2")[:, 0].astype(np.int64))
 
 
-def accumulate(net, feats):
-    """feats (N,2,K) -> acc (N,2,W) int64 (wrapped to int16), psqt (N,2,16) int64 (wrapped to int32)."""
+_TF = None  # the threat featurizer on the CPU (threats.py), made once
+
+
+def threat_sums(net, board, mirror):
+    """(N,2,Wt) int64: the sum of the active threat rows of each absolute perspective (threats.py)."""
+    global _TF
+    N = len(board)
+    if _TF is None:
+        _TF = TH.ThreatFeaturizer(torch.device("cpu"))
+    flat, offsets = _TF.bags(torch.from_numpy(np.asarray(board, np.uint8)), torch.from_numpy(np.tile(np.arange(2), (N, 1))),
+                             torch.from_numpy(np.asarray(mirror)))
+    t = torch.nn.functional.embedding_bag(flat, net.thrW_t, offsets, mode="sum")
+    return t.numpy().astype(np.int64).reshape(N, 2, net.thrWt)
+
+
+def accumulate(net, feats, board=None, mirror=None):
+    """feats (N,2,K) -> acc (N,2,W) int64 (wrapped to int16), psqt (N,2,16) int64 (wrapped to int32). A net with
+    threat features also needs the boards (N,90) and the mirror flags (N,2) of features()."""
     N, _, K = feats.shape
     f = torch.from_numpy(feats.reshape(N * 2, K))
     valid = f >= 0
     idx = torch.where(valid, f, torch.zeros_like(f))
     acc = torch.nn.functional.embedding_bag(idx, net.ftW_t, per_sample_weights=valid.float(), mode="sum")
     acc = acc.numpy().astype(np.int64) + net.ftB
+    if net.thrWt:
+        assert board is not None and mirror is not None, "a net with threat features: pass board and mirror"
+        acc = acc.reshape(N, 2, net.W)
+        acc[:, :, :net.thrWt] += threat_sums(net, board, mirror)
     acc = ((acc + 32768) % 65536 - 32768).reshape(N, 2, net.W)
     ps = torch.nn.functional.embedding_bag(idx, net.psqt_t, per_sample_weights=valid.double(), mode="sum")
     ps = ps.numpy().astype(np.int64).reshape(N, 2, NPSQT)
@@ -179,7 +212,7 @@ def runtime(d, nnsum):
 def evaluate(net, records):
     """-> (psqt, positional, runtime) int arrays."""
     d = features(records, net.scheme)
-    acc, ps = accumulate(net, d["feats"])
+    acc, ps = accumulate(net, d["feats"], d["board"], d["mirror"])
     x = ft_out(acc, d["stm"])
     pos, _ = heads(net, x, d["bucket"])
     psq = psqt_term(ps, d["stm"], d["bucket"])

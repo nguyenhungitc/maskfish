@@ -3,9 +3,11 @@
 The trainer (train.py) exports its weights by rounding them to the file's integer scales; read() divides by the same
 scales, so read() then write() gives back the same bytes, and a net trained from what read() returns starts exactly
 from the net of the file (train.py --init NET.hnn or NET.nnue). The versions the engine reads (src/hnn/hnnue.cpp):
-1 (standard head L1 16, L2 32) and 3 (other heads: L1 16|32, L2 32|64, squared L2).
+1 (standard head L1 16, L2 32) and 3 (other heads: L1 16|32, L2 32|64, squared L2), either one with or without the
+threat features of a JQT1THR1 trailer ("JQT1THR1", <4I dims Wt 0 0, int8 rows dims x Wt; train/threats.py).
 
-  d = read("best.hnn")   # dict: version, W, scheme, L1, L2, sq2, ft_bias, ft, l1w, l1b, l2w, l2b, ow, ob
+  d = read("best.hnn")   # dict: version, W, scheme, L1, L2, sq2, ft_bias, ft, l1w, l1b, l2w, l2b, ow, ob,
+                         #       thr_w (threat rows (dims, Wt), or None)
   write("copy.hnn", d)   # the same file
 """
 import struct
@@ -16,6 +18,8 @@ MAGIC = b"JQHNNUE1"
 NPSQT = 16
 NST = 16
 KB_OF_SCHEME = [1, 3, 2, 6]
+THR_MAGIC = b"JQT1THR1"
+THR_DIMS = 91521  # threats.DIMS (kept here so that this file needs numpy only)
 
 
 def nfeat(scheme):
@@ -61,6 +65,17 @@ def read(path):
         ob.append(take("<i4", 1)[0] / 16)
         ow.append(take(np.int8, no) * (127 / 16))
     d.update(l1b=np.stack(l1b), l1w=np.stack(l1w), l2b=np.stack(l2b), l2w=np.stack(l2w), ob=np.array(ob), ow=np.stack(ow))
+    d["thr_w"] = None
+    if o < len(b):  # the threat trailer, as src/hnn/hnnue.cpp reads it
+        if b[o:o + 8] != THR_MAGIC or len(b) < o + 24:
+            raise ValueError(f"{path}: bad file size")
+        dims, wt, z0, z1 = struct.unpack_from("<4I", b, o + 8)
+        if dims != THR_DIMS or wt == 0 or wt % 32 or wt > W or z0 or z1:
+            raise ValueError(f"{path}: bad threat trailer header (dims {dims}, Wt {wt})")
+        if len(b) != o + 24 + dims * wt:
+            raise ValueError(f"{path}: bad threat trailer size")
+        o += 24
+        d["thr_w"] = take(np.int8, dims * wt).reshape(dims, wt).astype(np.float32) / np.float32(127)
     if o != len(b):
         raise ValueError(f"{path}: bad file size")
     return d
@@ -95,3 +110,8 @@ def write(path, d):
             f.write(q(l2, 64, -127, 127, np.int8).reshape(L2, l2in // 4, 4).transpose(1, 0, 2).tobytes())
             f.write(q(d["ob"][s:s + 1], 16, -2**31, 2**31 - 1, "<i4").tobytes())
             f.write(q(d["ow"][s], 16 / 127, -127, 127, np.int8).tobytes())
+        t = d.get("thr_w")
+        if t is not None:
+            dims, wt = t.shape
+            f.write(THR_MAGIC + struct.pack("<4I", dims, wt, 0, 0))
+            f.write(q(t, 127, -127, 127, np.int8).tobytes())
