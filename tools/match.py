@@ -159,6 +159,8 @@ def parse_engine(spec):
     # Options starting with '@' are harness settings, not UCI options (e.g. @movetime=500).
     d["harness"] = {k[1:]: v for k, v in options.items() if k.startswith("@")}
     d["options"] = {k: v for k, v in options.items() if not k.startswith("@")}
+    # @pad=0: no 'x' after a lone reveal letter, for engines whose move parser rejects it.
+    d["pad"] = d["harness"].get("pad", "1") != "0"
     d["name"] = name
     return d
 
