@@ -239,7 +239,7 @@ string bad value <value> for option <name>`.
   the start for N = 1 to 3); `perftc N` expands the chance outcomes and prints
   the leaves and the expected mass.
 * `bench [DEPTH]` (default 7) searches a fixed set of positions and prints the
-  node count, the signature of the build (89,504 with the test network, 114,795
+  node count, the signature of the build (164,608 with the test network, 172,213
   with the test network with threat features, see
   [Contributing](#contributing)); `nnbench` times the network's evaluate,
   update and refresh.
@@ -490,8 +490,8 @@ Maskfish, e.g. with the local [fishtest](fishtest/README.md) or
 command and its records.
 
 `bash tools/check_all.sh` checks a clean clone: the engine's rules against the
-referee (`maskfish_difftest`), perft, the `bench` signatures (89,504 nodes with
-the test network of `tests/testnet.py`, 114,795 with its threat features), the
+referee (`maskfish_difftest`), perft, the `bench` signatures (164,608 nodes with
+the test network of `tests/testnet.py`, 172,213 with its threat features), the
 network evaluator, the threat features (`maskfish_threattest`), pondering, the
 referee's library, the local board and the trainer. A change that is meant to
 keep the search as it is must keep the bench signatures.

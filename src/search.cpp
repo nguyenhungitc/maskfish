@@ -37,21 +37,21 @@ int g_ttWays = 4;  // TT entries per bucket (tt.h): 4 = one cache line, worth-ba
 namespace {
 
 // ---- tunables ----------------------------------------------------------------------------
-int P_ChanceK = 430;     // logistic scale used to average chance outcomes in expected-score space
-int P_RfpMargin = 94;
-int P_RfpDepth = 5;
+int P_ChanceK = 407;     // logistic scale used to average chance outcomes in expected-score space
+int P_RfpMargin = 107;
+int P_RfpDepth = 4;
 int P_NullBase = 3;
-int P_NullDiv = 179;
-int P_FutBase = 99;
-int P_FutMul = 116;
-int P_LmpBase = 2;
-int P_LmrBase = 50;      // /100
-int P_LmrDiv = 241;      // /100
-int P_AspDelta = 31;
+int P_NullDiv = 162;
+int P_FutBase = 78;
+int P_FutMul = 121;
+int P_LmpBase = 5;
+int P_LmrBase = 51;      // /100
+int P_LmrDiv = 263;      // /100
+int P_AspDelta = 29;
 int P_QsDarkPly = 4;     // deepest quiescence ply at which face-down movers may capture
-int P_HistDiv = 7292;
-int P_DeltaMargin = 200;
-int P_BadCapMargin = 50;
+int P_HistDiv = 6818;
+int P_DeltaMargin = 207;
+int P_BadCapMargin = 42;
 int P_ChanceMode = 1;        // 0 = exact Star1 windows, 1 = parent-window probes averaged
 int P_MaxChanceLayers = 1;   // full chance expansions allowed along one line (then representative)
 int P_ChanceTail = 1;         // beyond the cap: 0 = cap layer resolved by qsearch (lines end),
@@ -70,8 +70,8 @@ int P_CheckExt = 1;          // check extension: 0 = off, 1 = while ply < 2*root
 int P_QsSee = 1;             // quiescence skips captures with SEE < -QsSeeMargin (0 = attacker-value test)
 int P_QsSeeMargin = 0;
 int P_SeeOrder = 1;          // main search orders captures with SEE < -BadCapMargin last (0 = attacker-value test)
-int P_SeeCap = 100;            // prune captures with SEE < -SeeCap * depth at depth <= SeePruneDepth (0 = off)
-int P_SeeQuiet = 30;          // prune quiet and face-down moves with SEE < -SeeQuiet * depth^2 (0 = off)
+int P_SeeCap = 95;            // prune captures with SEE < -SeeCap * depth at depth <= SeePruneDepth (0 = off)
+int P_SeeQuiet = 29;          // prune quiet and face-down moves with SEE < -SeeQuiet * depth^2 (0 = off)
 int P_SeePruneDepth = 6;
 int P_Rule40Div = 217;        // 80-ply rule: static evals shrink by eval * min(noCapture, 80) / Rule40Div (0 = off)
 int P_Rule40TTCut = 70;       // 80-ply rule: no TT cutoffs from this no-capture count on (80 = cut at any count)
@@ -94,7 +94,7 @@ int P_ChanceMixMin = 1;       // ChanceMix only at depth >= ChanceMixMin
 int P_ChanceMixRho0 = 0;      // ChanceMix with quiescence probes: weight rho (percent, see mixValue) instead of 0
 int P_ChanceFut = 1;          // ChanceMix with quiescence probes at a null-window node: 1 = fail low from static values when the
                               // full-depth identity's child would be cut by reverse futility anyway (saves the probes)
-int P_ChanceFutPre = 20;      // ChanceFut is tried only when the node's static value + ChanceFutPre * depth <= alpha
+int P_ChanceFutPre = 25;      // ChanceFut is tried only when the node's static value + ChanceFutPre * depth <= alpha
 int P_ChanceNW = 1;           // ChanceMix at a null-window node: 1 = full-depth identity searched with a null window at the decision threshold
 int P_ChanceMixTT = 1;        // ChanceMix probes: 1 = an exact TT entry of sufficient depth replaces the probe search
 int P_ChanceMixTop = 1;       // ChanceMix: number of identities (most numerous first) searched at full depth
