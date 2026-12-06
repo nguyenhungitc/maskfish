@@ -21,6 +21,7 @@ from pathlib import Path
 import builder as B
 import config as C
 import games as G
+import notify as N
 import spsa as P
 import stats as S
 from db import ACTIVE, DB
@@ -76,6 +77,8 @@ class Runner:
             print(f"Referee library: {B.referee_library(self.data)}", flush=True)
         except Exception as e:
             print(f"No referee library ({e}): the tests will fail until it can be built.", flush=True)
+        if N.enabled():
+            print("Telegram notifications: on", flush=True)
         if not B.is_network(self.nets / B.NET_NAME):
             try:
                 B.fetch_default_net(self.repo, self.nets, self.cfg()["net_url"])
@@ -104,15 +107,30 @@ class Runner:
                 self.execute(run)
             except Stopped:
                 self.db.append_log(run["id"], "Stopped.\n")
+                self.notify(N.stopped, run["id"])
             except Requeued as e:
                 self.db.update_run(run["id"], only_if_status=ACTIVE, status="pending")
                 self.db.append_log(run["id"], f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {e}: "
                                               "test put back in the queue\n")
+                self.notify(N.requeued, run["id"], str(e))
             except Exception as e:
                 msg = str(e) if isinstance(e, (B.BuildError, ValueError)) else traceback.format_exc()
-                self.db.update_run(run["id"], only_if_status=ACTIVE, status="failed",
-                                   error=msg, finished=time.time())
+                if self.db.update_run(run["id"], only_if_status=ACTIVE, status="failed",
+                                      error=msg, finished=time.time()):
+                    self.notify(N.error, run["id"], msg)
                 self.db.append_log(run["id"], f"ERROR: {msg}\n")
+
+    def notify(self, message, run_id, *args):
+        """A Telegram message (notify.py) about the test as it is now in the
+        database; nothing when the notifications are off or the test was deleted."""
+        if not N.enabled():
+            return
+        try:
+            run = self.db.get_run(run_id)
+            if run:
+                message(run, *args)
+        except Exception as e:                 # a message must never stop the runner
+            print(f"Telegram: {e}", flush=True)
 
     # ------------------------------------------------------------ one test
 
@@ -145,6 +163,7 @@ class Runner:
         log = lambda text: self.db.append_log(rid, text)
         self.heartbeat("building", rid)
         log(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} building\n")
+        self.notify(N.building, rid)
 
         c = self.cfg()
         binaries = {}
@@ -195,6 +214,7 @@ class Runner:
             raise Stopped()
         log(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} playing with {workers} workers\n")
         self.heartbeat("running", rid, workers)
+        self.notify(N.playing, rid, workers)
         self.play(rid, cfg, workers)
 
     def play(self, rid, cfg, workers):
@@ -304,6 +324,7 @@ class Runner:
                               result=result, finished=time.time()):
             self.db.append_log(rid, f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} finished"
                                     f"{': ' + result if result else ''}\n")
+            self.notify(N.finished, rid)
 
 
 def runner_main(settings: dict):

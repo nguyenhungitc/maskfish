@@ -20,6 +20,7 @@ decides.
 * Optional **SPSA tuning**.
 * **Settings page**: pause / resume the runner, games at a time, build options,
   SPSA on/off, form defaults, password, cached builds, without restarting.
+* Optional **Telegram notifications** of each step of a test.
 
 ## Running
 
@@ -110,6 +111,33 @@ Only one test runs at a time, on all the configured cores. A test with a
 higher priority starts when the current one ends (it does not interrupt it).
 If the server is restarted, a test that was running goes back to the queue
 and continues where it was.
+
+## Telegram notifications
+
+With both environment variables set, the runner sends a Telegram message at
+each step of a test:
+
+```
+export TELEGRAM_BOT_TOKEN=123456:ABC...   # token of a bot, from @BotFather
+export TELEGRAM_CHAT_ID=123456789         # chat, group (-100...) or channel (@name) of the bot
+python fishtest/fishtest.py
+```
+
+| Message | When |
+| --- | --- |
+| 🔨 Building | the runner takes the test (with the games already played when it is resumed) |
+| ▶️ Playing | both engines are built and checked: the games start (with the benches) |
+| ✅ Passed / ❌ Failed / 🏁 Finished | the SPRT decides, or the number of games is reached (Elo, nElo, LLR, `Ptnml`, time) |
+| ⏹ Stopped | the test was stopped from the web page (results so far) |
+| ⏸ Back in the queue | the runner was paused, or the concurrency changed |
+| 💥 Error | a build, an engine check or the games failed (the error) |
+
+Each message starts with the test number, the two branches with their
+commits, the time control and the type of test. The bot must be able to write
+to the chat: send it a message first (a private chat), or add it to the group
+or channel. The messages are sent in the background: an error of Telegram is
+only printed and never stops a test. With Docker, add
+`-e TELEGRAM_BOT_TOKEN=... -e TELEGRAM_CHAT_ID=...` to `docker run`.
 
 ## Docker
 
@@ -241,6 +269,7 @@ the speed of your machine.
 | `spsa.py` | SPSA: parameters, gains, perturbations, updates |
 | `db.py` | SQLite storage (`data/fishtest.db`) |
 | `config.py` | settings of the Settings page, runner control, password |
+| `notify.py` | Telegram notifications (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) |
 | `Dockerfile`, `requirements.txt` | Docker image (built from the root of the repository), Python packages |
 
 `GET /api/runs/<id>` returns a test as JSON (for scripts).
