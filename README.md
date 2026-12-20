@@ -199,7 +199,9 @@ position startpos moves b2b9Pr a9b9r
 `go` takes `wtime btime winc binc movestogo`, `movetime`, `depth`, `nodes`,
 `infinite`, `ponder`, `mate N` and `searchmoves`. A `go ponder` search has no
 time limit until `ponderhit`, from which its clock runs; a pondering or
-infinite search answers only after `ponderhit` or `stop`. `go mate N` stops at
+infinite search answers only after `ponderhit` or `stop`. With `Ponder` off,
+`go ponder` is searched as a plain `go`, which answers on its own clock.
+`go mate N` stops at
 a mate in N moves or fewer. A word after `searchmoves` that is not a legal
 move is left out (`info string searchmoves: <word> is not a legal move, left
 out`); when none of them is legal the engine does not search and answers
@@ -214,7 +216,7 @@ out`); when none of them is legal the engine does not search and answers
 | `EvalFile` | `maskfish.nnue` | The network file; `<empty>` (or a file that cannot be loaded) for the embedded network (see [Network](#network)) |
 | `Clear Hash` | | Clears the transposition table and the search histories |
 | `MultiPV` | `1` | Number of lines searched and reported |
-| `Ponder` | `false` | `bestmove` names a move to ponder on |
+| `Ponder` | `false` | `bestmove` names a move to ponder on; off, `go ponder` is a plain `go` |
 | `HNNScale` | `1000` | Scale of the network's value in permille (100 to 4000) |
 | `NodesTime` | `0` | For tests on a loaded host: the clock runs on nodes, N per millisecond (0: wall clock) |
 

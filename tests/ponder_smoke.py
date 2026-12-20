@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke test of go ponder, ponderhit, go infinite and go mate over UCI.
+"""Smoke test of go ponder (Ponder on and off), ponderhit, go infinite and go mate over UCI.
 
     python3 tests/ponder_smoke.py build/maskfish [NET]
 
@@ -85,6 +85,13 @@ def main():
     send("go mate 3")
     _, line = bestmove(60)
     check("go mate answers", line is not None, line or "")
+
+    send("setoption name Ponder value false")
+    send("position startpos")
+    send("go ponder wtime 2000 btime 2000")
+    _, line = bestmove(10)
+    check("with Ponder off, go ponder is an ordinary search that answers on its own", line is not None)
+    check("with Ponder off, bestmove names no move to ponder on", line is not None and " ponder " not in line, line or "")
 
     send("quit")
     p.wait()

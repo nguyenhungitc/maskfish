@@ -234,7 +234,7 @@ struct Engine {
         else if (named("Threads")) { if (spin(1, 256)) searcher.set_threads(v); }
         else if (named("Clear Hash")) searcher.clear();
         else if (named("MultiPV")) { if (spin(1, int(MAX_MOVES))) multiPV = v; }
-        else if (named("Ponder")) ponderOpt = value == "true";  // the engine ponders when it is sent go ponder
+        else if (named("Ponder")) ponderOpt = value == "true";  // off: go ponder is searched as a plain go (cmd_go)
         else if (named("HNNScale")) { if (spin(100, 4000)) { hnn::g_scale = v; searcher.clear(); } }  // permille of the net's value
         else if (named("EvalFile")) {
             netPending = false;   // this value replaces the default one
@@ -315,6 +315,9 @@ struct Engine {
                 }
         }
         lim.multiPV = multiPV;
+        // With Ponder off a GUI should not send go ponder; one that does gets an ordinary search, which ends on its
+        // own clock and answers with bestmove, instead of one that waits for a ponderhit or a stop.
+        if (lim.ponder && !ponderOpt) lim.ponder = false;
         wait();
         if (posRefused) {  // the GUI's position is not known: a move found in another one would mislead it
             out("info string no search: the last position command was refused");
